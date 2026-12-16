@@ -306,6 +306,9 @@ static int vol_steps, muted, muted_start;  /* steps of -3 dB; 17 = silent */
 static int old_engine;          /* the players have no -m / -t (before 12/2026) */
 static int saw_usage;           /* the player printed its usage: an option it lacks */
 static long pos_ms = -1;        /* position from -t ("NAME: time 12.5"); -1 none yet */
+static int no_seek;             /* the players have no -s (start position) */
+static int seek_used;           /* this player was started with -s */
+static long long t_launch;      /* when this player was started */
 static long long pos_at;        /* when it came */
 static char sigq[64];           /* volume signals waiting to be sent */
 static int sigq_n;
@@ -1443,10 +1446,11 @@ static void hist_push(int i)
 
 static void ensure_visible(int i);
 
-static void play(int i, int push)
+/* Start track i; at start_ms into it if that is above 0 (tinyplay -s) */
+static void play_at(int i, int push, long start_ms)
 {
     int pfd[2];
-    char vol[8], *argv[14];
+    char vol[8], startpos[24], *argv[16];
     int a = 0, pct;
     pid_t parent = getpid();
 
@@ -1470,6 +1474,14 @@ static void play(int i, int push)
     if (!old_engine) {
         if (muted) argv[a++] = "-m";
         argv[a++] = "-t";                   /* report the position */
+    }
+    seek_used = start_ms > 0 && !no_seek;
+    if (seek_used) {
+        snprintf(startpos, sizeof startpos, "%ld.%ld", start_ms / 1000, start_ms % 1000 / 100);
+        argv[a++] = "-s";
+        argv[a++] = startpos;
+    } else {
+        start_ms = 0;
     }
     if (cfg.backend[0]) { argv[a++] = "-b"; argv[a++] = cfg.backend; }
     if (looping) { argv[a++] = "-r"; argv[a++] = "-1"; }
@@ -1509,13 +1521,20 @@ static void play(int i, int push)
     fcntl(player_fd, F_SETFL, O_NONBLOCK);
     fcntl(player_fd, F_SETFD, FD_CLOEXEC);
     paused = 0;
-    t_start = now_ms();
+    t_launch = now_ms();
+    t_start = t_launch - start_ms;          /* the time counted here, without -t */
     t_paused_total = 0;
-    pos_ms = -1;
+    pos_ms = start_ms ? start_ms : -1;      /* until the player reports */
+    pos_at = t_launch;
     saw_usage = 0;
     plast[0] = '\0';
     set_window_title();
     need_draw = 1;
+}
+
+static void play(int i, int push)
+{
+    play_at(i, push, 0);
 }
 
 static void pause_toggle(void)
@@ -1600,6 +1619,28 @@ static void mute_toggle(void)
     need_draw = 1;
 }
 
+/* Jump in the track playing: the player starts again there (tinyplay -s) */
+static int can_seek(void)
+{
+    return player && cur >= 0 && info.dur > 0 && !no_seek;
+}
+
+static void seek_to(long ms)
+{
+    int was_paused = paused;
+    if (!player || cur < 0) return;
+    if (no_seek) { msg(0, "This tinyplay cannot start partway into a file (no -s)"); return; }
+    if (info.dur <= 0) { msg(0, "The length of this track is not known"); return; }
+    ms = clampi((int)ms, 0, (int)info.dur);
+    play_at(cur, 0, ms);
+    if (was_paused && player) {             /* stay paused where it was put */
+        kill(player, SIGSTOP);
+        paused = 1;
+        t_paused_at = now_ms();
+        t_own_action = t_paused_at;
+    }
+}
+
 /* ------------------------------------------------------------------------- */
 /* Going from track to track                                                 */
 /* ------------------------------------------------------------------------- */
@@ -1664,7 +1705,7 @@ static void player_ended(int st)
     int outside = (WIFSIGNALED(st) && (WTERMSIG(st) == SIGTERM || WTERMSIG(st) == SIGINT ||
                                        WTERMSIG(st) == SIGHUP || WTERMSIG(st) == SIGKILL)) ||
                   (WIFEXITED(st) && (WEXITSTATUS(st) == 128 + SIGTERM || WEXITSTATUS(st) == 128 + SIGINT));
-    long long ran = now_ms() - t_start;
+    long long ran = now_ms() - t_launch;
     read_player(1);
     if (player_fd >= 0) { close(player_fd); player_fd = -1; }
     player = 0;
@@ -1677,8 +1718,15 @@ static void player_ended(int st)
         set_window_title();
         return;
     }
+    if (seek_used && saw_usage && WIFEXITED(st) && WEXITSTATUS(st) == 2 && ran < 3000) {
+        no_seek = 1;        /* a tinyplay without -s: jumping is off */
+        msg(1, "This tinyplay cannot start partway into a file (no -s): jumping is off");
+        if (cur >= 0) play(cur, 0);
+        return;
+    }
     if (!old_engine && saw_usage && WIFEXITED(st) && WEXITSTATUS(st) == 2 && ran < 3000) {
         old_engine = 1;     /* a tinyplay without -m and -t: play it without them */
+        no_seek = 1;
         msg(0, "This tinyplay has no -m / -t: the time shown is counted here");
         if (cur >= 0) play(cur, 0);
         return;
@@ -1947,6 +1995,8 @@ static int U, A, PAD;                   /* line height, ascent, padding */
 static int panel_h, list_y, list_h, row_h, rows, status_y, status_h, sb_w;
 static int prog_x, prog_y, prog_w, prog_h;
 static int hover = -1, hover_row = -1, sb_drag, compact, full_h, show_help;
+static int hover_bar, seek_drag, seek_track;   /* progress bar: pointer over it, dragging */
+static long seek_preview;                      /* where a drag would jump to (ms) */
 static int mb_active;                   /* minibuffer: "Save playlist as" */
 static char mb[PATH_MAX];
 static long long last_click;
@@ -2095,6 +2145,7 @@ static const char *const help_lines[] = {
     "Space                 pause / go on",
     "s                     stop",
     "n, Right / b, Left    next / back (start of track, or the one before)",
+    "Shift+Right / Left    10 s on / back; or click or drag the time bar",
     "+  -  m               louder / softer / mute",
     "z  r                  shuffle on/off, repeat off/all/one",
     "Up Down PgUp PgDn     select; Home / End, j: the track playing",
@@ -2178,6 +2229,9 @@ static void draw_status(void)
     }
     if (msg_until > now_ms()) { t = msg_text; c = msg_err ? C_ERROR : C_STATUS_FG; }
     else if (hover >= 0) t = tip[hover];
+    else if (hover_bar && player)
+        t = can_seek() ? "Click or drag to jump; Shift+Left / Shift+Right: 10 s back / on" :
+            no_seek ? "This tinyplay cannot start partway into a file (no -s)" : "The length of this track is not known";
     else if (hover_row >= 0 && hover_row < ntr) t = tr[hover_row].path;
     else {
         snprintf(b, sizeof b, "%d track%s%s%s   \xC2\xB7   ? for keys", ntr, ntr == 1 ? "" : "s",
@@ -2195,7 +2249,7 @@ static void draw(void)
     char a[24], b[24], v[24];
     const char *title;
     int b0, y, vw, title_n;
-    long el = elapsed();
+    long el = seek_drag ? seek_preview : elapsed();
 
     if (back_w != win_w || back_h != win_h) {
         if (back) XFreePixmap(dpy, back);
@@ -2240,12 +2294,12 @@ static void draw(void)
     /* progress */
     fmt_time(a, sizeof a, el);
     if (player && info.dur > 0) fmt_time(b, sizeof b, info.dur); else copy(b, sizeof b, "--:--");
-    xbf_draw(tx, back, prog_x - PAD - xbf_text_width(tx, a), prog_y + prog_h / 2 + A / 2, col[C_FG], a);
+    xbf_draw(tx, back, prog_x - PAD - xbf_text_width(tx, a), prog_y + prog_h / 2 + A / 2, col[seek_drag ? C_ACCENT : C_FG], a);
     xbf_draw(tx, back, prog_x + prog_w + PAD, prog_y + prog_h / 2 + A / 2, col[C_DIM], b);
     fill(C_BTN_BG, prog_x, prog_y, prog_w, prog_h);
     if (player && info.dur > 0)
         fill(C_ACCENT, prog_x, prog_y, (int)((long long)prog_w * (el < info.dur ? el : info.dur) / info.dur), prog_h);
-    frame(C_BORDER, prog_x, prog_y, prog_w, prog_h);
+    frame(seek_drag || (hover_bar && can_seek()) ? C_ACCENT : C_BORDER, prog_x, prog_y, prog_w, prog_h);
 
     /* buttons */
     for (b0 = 0; b0 < NB; b0++) {
@@ -2398,8 +2452,8 @@ static void key(XKeyEvent *k)
     switch (ks) {
     case XK_Return: case XK_KP_Enter: if (ntr) play(clampi(sel, 0, ntr - 1), 1); return;
     case XK_space: button(B_PAUSE); return;
-    case XK_Right: button(B_NEXT); return;
-    case XK_Left: button(B_PREV); return;
+    case XK_Right: if (shift) seek_to(elapsed() + 10000); else button(B_NEXT); return;
+    case XK_Left: if (shift) seek_to(elapsed() - 10000); else button(B_PREV); return;
     case XK_Up: case XK_KP_Up:
         if (shift) move_track(sel, -1); else if (sel > 0) sel--;
         ensure_visible(sel);
@@ -2454,6 +2508,17 @@ static void scroll_to(int y)        /* scrollbar drag */
     need_draw = 1;
 }
 
+static int on_bar(int x, int y)     /* the progress bar, with some room around it */
+{
+    int slack = (U - prog_h) / 2 + 2;
+    return x >= prog_x - 2 && x <= prog_x + prog_w + 2 && y >= prog_y - slack && y < prog_y + prog_h + slack;
+}
+
+static long bar_ms(int x)
+{
+    return (long)((long long)clampi(x - prog_x, 0, prog_w) * info.dur / (prog_w > 0 ? prog_w : 1));
+}
+
 static void press(XButtonEvent *e)
 {
     int b, r;
@@ -2467,6 +2532,17 @@ static void press(XButtonEvent *e)
     }
     if (e->button != Button1) return;
     if ((b = button_at(e->x, e->y)) >= 0) { button(b); return; }
+    if (on_bar(e->x, e->y)) {
+        if (can_seek()) {
+            seek_drag = 1;
+            seek_track = cur;
+            seek_preview = bar_ms(e->x);
+        } else if (player) {
+            msg(0, "%s", no_seek ? "This tinyplay cannot start partway into a file (no -s)" : "The length of this track is not known");
+        }
+        need_draw = 1;
+        return;
+    }
     if (ntr > rows && e->x >= win_w - sb_w && e->y >= list_y && e->y < status_y) {
         sb_drag = 1;
         scroll_to(e->y);
@@ -2483,9 +2559,10 @@ static void press(XButtonEvent *e)
 
 static void motion(int x, int y)
 {
-    int h = button_at(x, y), r = h < 0 ? list_row(y) : -1;
+    int h = button_at(x, y), r = h < 0 ? list_row(y) : -1, hb = on_bar(x, y);
     if (sb_drag) { scroll_to(y); return; }
-    if (h != hover || r != hover_row) { hover = h; hover_row = r; need_draw = 1; }
+    if (seek_drag) { seek_preview = bar_ms(x); need_draw = 1; return; }
+    if (h != hover || r != hover_row || hb != hover_bar) { hover = h; hover_row = r; hover_bar = hb; need_draw = 1; }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -2599,9 +2676,16 @@ static void event(XEvent *e)
         break;
     case KeyPress: key(&e->xkey); break;
     case ButtonPress: press(&e->xbutton); break;
-    case ButtonRelease: if (sb_drag) { sb_drag = 0; need_draw = 1; } break;
+    case ButtonRelease:
+        if (sb_drag) { sb_drag = 0; need_draw = 1; }
+        if (seek_drag) {
+            seek_drag = 0;
+            need_draw = 1;
+            if (cur == seek_track) seek_to(bar_ms(e->xbutton.x));  /* not if the track changed meanwhile */
+        }
+        break;
     case MotionNotify: motion(e->xmotion.x, e->xmotion.y); break;
-    case LeaveNotify: if (hover >= 0 || hover_row >= 0) { hover = hover_row = -1; need_draw = 1; } break;
+    case LeaveNotify: if (hover >= 0 || hover_row >= 0 || hover_bar) { hover = hover_row = -1; hover_bar = 0; need_draw = 1; } break;
     case ClientMessage: {
         XClientMessageEvent *m = &e->xclient;
         if (m->message_type == a_wm_protocols && (Atom)m->data.l[0] == a_wm_delete) quit();
