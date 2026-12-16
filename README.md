@@ -55,9 +55,21 @@ the machine it runs on.
 tinyplayx.c includes `xfileselect.c` (unchanged from realgraybox/xfileselect)
 and `xbmfont/` (header and fonts from realgraybox/xbmfont).
 
-Sizes, x86-64, stripped: 93 KB dynamic with glibc; 244 KB static with musl
-and a libX11 built without XKB, XCMS and Xlib locales (see below). A
-static 32-bit uClibc build should be about half the musl one.
+Sizes, stripped: 169 KB static with 32-bit uClibc and a libX11 built
+without XKB, XCMS and Xlib locales (see below); 244 KB the same with
+x86-64 musl; 97 KB dynamic with x86-64 glibc.
+
+### Opus
+
+tinyplay is built without Opus by default (opusplay would add about
+110 KB), and then answers an .opus file with "play it with opusplay":
+tinyplayx shows that in the bottom bar and goes on to the next track. To
+play Opus, build tinyplay with it:
+
+    make multi OPUS=1          # in tinyplay (make clean first)
+
+Or, to leave .opus files out of folders added, drop `.opus` from
+`extensions` in the rc file.
 
 ### 32-bit builds and large inode numbers
 
