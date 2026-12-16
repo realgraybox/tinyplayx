@@ -1,3 +1,4 @@
+<img width="396" height="378" alt="tinyplayx" src="https://github.com/user-attachments/assets/063d97bd-e059-4969-a44b-e5bc8c456294" />
 # tinyplayx
 
 A small X11 music player in front of [tinyplay](https://github.com/realgraybox/tinyplay).
