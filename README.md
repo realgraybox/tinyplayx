@@ -22,8 +22,9 @@ the machine it runs on.
   INFO, MIDI track name), format line and duration for the track playing,
   read from the file itself. `tinyplayx -i file...` prints them.
 - Progress bar and time, as the player reports it (`-t`): exact also for
-  MIDI, and from 0 again on each pass of a loop. tinyplay cannot seek, so
-  the bar shows where you are but cannot be dragged.
+  MIDI, and from 0 again on each pass of a loop. Click or drag the bar to
+  jump, or Shift+Left / Shift+Right for 10 s back / on: the player starts
+  again at that point (`-s`). A paused track stays paused there.
 - Drop files and folders from a file manager (XDND v5, from xpmdnd); they
   go in where they are dropped.
 - File dialog: xfileselect, run in a child process, so playback and
@@ -133,6 +134,7 @@ The session (playlist plus one `#TINYPLAYX` line of settings) is kept in
     Space, p              pause / go on
     s                     stop
     n, Right / b, Left    next / back
+    Shift+Right / Left    10 s on / back (or click or drag the time bar)
     +  -  m               louder / softer / mute
     z  r                  shuffle on/off, repeat off/all/one
     Up Down PgUp PgDn     select; Home / End; j: the track playing
@@ -147,9 +149,10 @@ The session (playlist plus one `#TINYPLAYX` line of settings) is kept in
 ## How it drives tinyplay
 
 Each track is one player process:
-`tinyplay -v VOLUME [-m] -t [-b BACKEND] [-r -1] FILE`. -m starts it muted,
--t makes it report the position ("NAME: time 12.5"), which is the time
-shown. The players' "time" and "volume" lines are read as they come; their
+`tinyplay -v VOLUME [-m] -t [-s SECONDS] [-b BACKEND] [-r -1] FILE`. -m
+starts it muted, -t makes it report the position ("NAME: time 12.5"),
+which is the time shown, and -s starts it partway into the file: a jump
+on the time bar stops the player and starts it again there. The players' "time" and "volume" lines are read as they come; their
 other output is kept, and the last line is shown in the bottom bar if the
 player fails. After ten failures in a row (or a whole playlist's worth)
 tinyplayx stops instead of running through the list.
@@ -169,14 +172,14 @@ The player is told to die with tinyplayx (PR_SET_PDEATHSIG, and it checks
 getppid() after that, in case tinyplayx was already gone), so a crash or
 kill of tinyplayx leaves no player behind; the file dialog likewise.
 
-Older tinyplay players (before -m and -t) answer those options with their
-usage and status 2. tinyplayx then plays without them: the time shown is
-counted from when the player started, and a track started muted starts at
--v 0 and is raised step by step when unmuted.
+Older tinyplay players (before -m and -t, or before -s) answer those
+options with their usage and status 2. tinyplayx then plays without them:
+without -s, jumping is off (the bar says so); without -m and -t, the time
+shown is counted from when the player started, and a track started muted
+starts at -v 0 and is raised step by step when unmuted.
 
 ## Ideas for tinyplay that tinyplayx would use
 
-- A start position (e.g. `-s SECONDS`): seeking by click on the progress bar.
 - A signal for "end after this pass": switching repeat one off would then
   stop the loop at its end instead of at the next Next/Stop.
 
