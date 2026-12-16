@@ -21,8 +21,9 @@ the machine it runs on.
 - Title and artist (ID3v1/v2.2-2.4, Vorbis comments in FLAC/Ogg/Opus, RIFF
   INFO, MIDI track name), format line and duration for the track playing,
   read from the file itself. `tinyplayx -i file...` prints them.
-- Progress bar and time. tinyplay cannot seek, so the bar shows where you
-  are but cannot be dragged.
+- Progress bar and time, as the player reports it (`-t`): exact also for
+  MIDI, and from 0 again on each pass of a loop. tinyplay cannot seek, so
+  the bar shows where you are but cannot be dragged.
 - Drop files and folders from a file manager (XDND v5, from xpmdnd); they
   go in where they are dropped.
 - File dialog: xfileselect, run in a child process, so playback and
@@ -39,7 +40,8 @@ the machine it runs on.
 - Compact view (controls only), a key help page (`?`), media keys while
   the window has the focus, mouse wheel over the controls for volume.
 - Pausing from outside (`tinyctl.sh toggle`) is noticed, and so are volume
-  changes (from the players' own messages).
+  changes (from the players' own messages). A player stopped from outside
+  (`tinyctl.sh stop`, kill) stops playback; the next track does not start.
 
 ## Build
 
@@ -145,26 +147,36 @@ The session (playlist plus one `#TINYPLAYX` line of settings) is kept in
 ## How it drives tinyplay
 
 Each track is one player process:
-`tinyplay -v VOLUME [-b BACKEND] [-r -1] FILE`. Its error output is read
-and shown in the bottom bar; after ten failures in a row (or a whole
-playlist's worth) tinyplayx stops instead of running through the list.
+`tinyplay -v VOLUME [-m] -t [-b BACKEND] [-r -1] FILE`. -m starts it muted,
+-t makes it report the position ("NAME: time 12.5"), which is the time
+shown. The players' "time" and "volume" lines are read as they come; their
+other output is kept, and the last line is shown in the bottom bar if the
+player fails. After ten failures in a row (or a whole playlist's worth)
+tinyplayx stops instead of running through the list.
+
 Pause is SIGSTOP/SIGCONT, volume SIGUSR1/SIGUSR2, mute SIGURG, stop SIGTERM
 (followed by SIGCONT, so a paused player can end). tinyplayx waits for a
-stopped player to exit before starting the next, so a device that only one
-program can open (OSS, ALSA hw:) is free again.
+player it stops to exit before starting the next, so a device that only one
+program can open (OSS, ALSA hw:) is free again. Two signals of the same
+kind sent before the player has run count as one, so volume steps go out
+30 ms apart, and steps made while paused are sent when playback goes on.
 
-Two signals of the same kind sent before the player has run count as one,
-so volume steps go out 30 ms apart, and steps made while paused are sent
-when playback goes on. A track started while muted starts at `-v 0`; unmuting
-then raises it step by step to the volume set. The player is told to die
-with tinyplayx (PR_SET_PDEATHSIG), so a crash or kill of tinyplayx leaves no
-orphaned player behind.
+A player that ends by SIGTERM, SIGINT, SIGHUP or SIGKILL, or with status
+130 or 143, was stopped from outside: playback stops there. A player that
+ends normally (status 0) goes on to the next track.
+
+The player is told to die with tinyplayx (PR_SET_PDEATHSIG, and it checks
+getppid() after that, in case tinyplayx was already gone), so a crash or
+kill of tinyplayx leaves no player behind; the file dialog likewise.
+
+Older tinyplay players (before -m and -t) answer those options with their
+usage and status 2. tinyplayx then plays without them: the time shown is
+counted from when the player started, and a track started muted starts at
+-v 0 and is raised step by step when unmuted.
 
 ## Ideas for tinyplay that tinyplayx would use
 
 - A start position (e.g. `-s SECONDS`): seeking by click on the progress bar.
-- The playing position on stderr now and then (or on a signal): exact time
-  for MIDI, which tinyplayx now times from when the player starts.
 - A signal for "end after this pass": switching repeat one off would then
   stop the loop at its end instead of at the next Next/Stop.
 

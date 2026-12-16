@@ -299,9 +299,14 @@ static pid_t player;            /* 0 = none */
 static int player_fd = -1;      /* its stderr */
 static char perr[512];
 static int perr_n;
+static char plast[512];         /* the player's last other line, shown if it fails */
 static int paused, looping, fails;
 static long long t_start, t_paused_at, t_paused_total, t_own_action;
 static int vol_steps, muted, muted_start;  /* steps of -3 dB; 17 = silent */
+static int old_engine;          /* the players have no -m / -t (before 12/2026) */
+static int saw_usage;           /* the player printed its usage: an option it lacks */
+static long pos_ms = -1;        /* position from -t ("NAME: time 12.5"); -1 none yet */
+static long long pos_at;        /* when it came */
 static char sigq[64];           /* volume signals waiting to be sent */
 static int sigq_n;
 static long long sigq_next;
@@ -1323,6 +1328,15 @@ static long elapsed(void)
 {
     long long e;
     if (!t_start) return 0;
+    if (pos_ms >= 0) {          /* what the player reports, moved on between reports */
+        e = pos_ms;
+        if (!paused) {
+            long long d = now_ms() - pos_at;
+            e += d < 600 ? d : 600;
+        }
+        if (info.dur > 0 && e > info.dur) e = info.dur;
+        return (long)e;
+    }
     e = (paused ? t_paused_at : now_ms()) - t_start - t_paused_total;
     if (e < 0) e = 0;
     if (looping && info.dur > 0) e %= info.dur;
@@ -1347,6 +1361,15 @@ static void handle_player_line(char *l)
 {
     char *v, *p;
     if (!*l) return;
+    if ((v = strstr(l, ": time ")) && isdigit((unsigned char)v[7])) {     /* -t */
+        char *e;
+        long sec = strtol(v + 7, &e, 10);
+        pos_ms = sec * 1000 + (*e == '.' && isdigit((unsigned char)e[1]) ? (e[1] - '0') * 100 : 0);
+        pos_at = now_ms();
+        need_draw = 1;
+        return;
+    }
+    if (!strncmp(l, "usage:", 6)) { saw_usage = 1; return; }
     if ((v = strstr(l, ": volume "))) {     /* keep in step, e.g. with tinyctl.sh */
         if (!muted_start) {
             muted = strstr(v, "(muted)") != NULL;
@@ -1355,14 +1378,16 @@ static void handle_player_line(char *l)
         }
         return;
     }
-    if (strstr(l, " Hz,")) return;          /* the format line: shown from probe() */
+    /* Other lines are for people and may change (tinyplay's README): format
+       information, the sound output tried, errors. Kept, and shown only if
+       the player fails. */
     if (cur >= 0 && (p = strstr(l, tr[cur].path))) {     /* shorten the path */
         size_t pl = strlen(tr[cur].path);
         const char *b = tr[cur].path + tr[cur].name_off;
         memmove(p + strlen(b), p + pl, strlen(p + pl) + 1);
         memcpy(p, b, strlen(b));
     }
-    msg(1, "%s", l);
+    copy(plast, sizeof plast, l);
 }
 
 static void read_player(int all)
@@ -1421,8 +1446,9 @@ static void ensure_visible(int i);
 static void play(int i, int push)
 {
     int pfd[2];
-    char vol[8], *argv[10];
-    int a = 0;
+    char vol[8], *argv[14];
+    int a = 0, pct;
+    pid_t parent = getpid();
 
     stop_player();
     if (i < 0 || i >= ntr) { cur = -1; set_window_title(); return; }
@@ -1433,11 +1459,18 @@ static void play(int i, int push)
     if (push) hist_push(i);
     probe(tr[i].path, &info);
     looping = cfg.repeat == REP_ONE;
-    muted_start = muted;
-    snprintf(vol, sizeof vol, "%d", muted ? 0 : steps_pct(vol_steps) ? steps_pct(vol_steps) : vol_steps < 17);
+    pct = steps_pct(vol_steps) ? steps_pct(vol_steps) : vol_steps < 17;
+    /* -m starts muted at the volume set, so unmuting is one signal; a player
+       without -m starts at -v 0 and climbs back when unmuted */
+    muted_start = muted && old_engine;
+    snprintf(vol, sizeof vol, "%d", muted_start ? 0 : pct);
     argv[a++] = cfg.engine;
     argv[a++] = "-v";
     argv[a++] = vol;
+    if (!old_engine) {
+        if (muted) argv[a++] = "-m";
+        argv[a++] = "-t";                   /* report the position */
+    }
     if (cfg.backend[0]) { argv[a++] = "-b"; argv[a++] = cfg.backend; }
     if (looping) { argv[a++] = "-r"; argv[a++] = "-1"; }
     argv[a++] = tr[i].path;
@@ -1463,6 +1496,7 @@ static void play(int i, int push)
 #ifdef PR_SET_PDEATHSIG
         prctl(PR_SET_PDEATHSIG, SIGKILL);
 #endif
+        if (getppid() != parent) _exit(1);  /* we died before prctl() took */
         dup2(pfd[1], 2);
         close(pfd[0]);
         close(pfd[1]);
@@ -1477,6 +1511,9 @@ static void play(int i, int push)
     paused = 0;
     t_start = now_ms();
     t_paused_total = 0;
+    pos_ms = -1;
+    saw_usage = 0;
+    plast[0] = '\0';
     set_window_title();
     need_draw = 1;
 }
@@ -1487,8 +1524,10 @@ static void pause_toggle(void)
     if (paused) {
         kill(player, SIGCONT);
         paused = 0;
+        pos_at = now_ms();
         t_paused_total += now_ms() - t_paused_at;
     } else {
+        if (pos_ms >= 0) { pos_ms = elapsed(); pos_at = now_ms(); }
         kill(player, SIGSTOP);
         paused = 1;
         t_paused_at = now_ms();
@@ -1511,6 +1550,8 @@ static void sync_paused(void)
     if (!p || p[1] != ' ') return;
     stopped = p[2] == 'T' || p[2] == 't';
     if (stopped != paused) {
+        if (stopped && pos_ms >= 0) pos_ms = elapsed();
+        pos_at = now_ms();
         paused = stopped;
         if (paused) t_paused_at = now_ms();
         else t_paused_total += now_ms() - t_paused_at;
@@ -1617,20 +1658,39 @@ static void prev(void)
 static void player_ended(int st)
 {
     int ok = WIFEXITED(st) && WEXITSTATUS(st) == 0;
+    /* ended by a signal from outside (tinyctl.sh stop, kill): our own stops
+       never come here, stop_player() waits for them itself. A player that
+       stops on SIGTERM ends by that signal, or with status 128 + signal. */
+    int outside = (WIFSIGNALED(st) && (WTERMSIG(st) == SIGTERM || WTERMSIG(st) == SIGINT ||
+                                       WTERMSIG(st) == SIGHUP || WTERMSIG(st) == SIGKILL)) ||
+                  (WIFEXITED(st) && (WEXITSTATUS(st) == 128 + SIGTERM || WEXITSTATUS(st) == 128 + SIGINT));
+    long long ran = now_ms() - t_start;
     read_player(1);
     if (player_fd >= 0) { close(player_fd); player_fd = -1; }
     player = 0;
     t_start = 0;
+    pos_ms = -1;
     need_draw = 1;
+    if (outside) {
+        msg(0, "Stopped from outside");
+        fails = 0;
+        set_window_title();
+        return;
+    }
+    if (!old_engine && saw_usage && WIFEXITED(st) && WEXITSTATUS(st) == 2 && ran < 3000) {
+        old_engine = 1;     /* a tinyplay without -m and -t: play it without them */
+        msg(0, "This tinyplay has no -m / -t: the time shown is counted here");
+        if (cur >= 0) play(cur, 0);
+        return;
+    }
     if (!ok) {
-        if (msg_until < now_ms() || !msg_err) {
-            if (WIFEXITED(st)) msg(1, "Player ended with status %d", WEXITSTATUS(st));
-            else msg(1, "Player ended by signal %d", WTERMSIG(st));
-        }
+        if (plast[0]) msg(1, "%s", plast);
+        else if (WIFEXITED(st)) msg(1, "Player ended with status %d", WEXITSTATUS(st));
+        else msg(1, "Player ended by signal %d", WTERMSIG(st));
         if (++fails >= ntr || fails >= 10) {
             char last[sizeof msg_text];
             copy(last, sizeof last, msg_text);
-            msg(1, "Stopped after %d tracks in a row did not play: %s", fails, last);
+            msg(1, "Stopped after %d track%s in a row did not play: %s", fails, fails == 1 ? "" : "s", last);
             fails = 0;
             set_window_title();
             return;
@@ -1653,6 +1713,7 @@ static void open_dialog(int kind)
 {
     int pfd[2];
     char filter[300];
+    pid_t parent = getpid();
     if (dlg_pid) { msg(0, "The file dialog is open already"); return; }
     if (pipe(pfd)) return;
     if (kind == DLG_FILE) snprintf(filter, sizeof filter, "%s,.m3u,.m3u8", cfg.extensions);
@@ -1667,6 +1728,7 @@ static void open_dialog(int kind)
 #ifdef PR_SET_PDEATHSIG
         prctl(PR_SET_PDEATHSIG, SIGTERM);
 #endif
+        if (getppid() != parent) _exit(1);  /* we died before prctl() took */
         signal(SIGTERM, SIG_DFL);
         x11_filechooser_font(ui_font, ui_scale);
         r = x11_filechooser(last_dir[0] ? last_dir : NULL,
