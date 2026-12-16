@@ -1,4 +1,5 @@
 # tinyplayx
+<img width="466" height="445" alt="tinyplayx" src="https://github.com/user-attachments/assets/d917024c-783f-48a2-972a-808ff8dfcbd4" />
 
 A small X11 music player in front of [tinyplay](https://github.com/realgraybox/tinyplay).
 One C file, Xlib only: no toolkit, no Python, no fonts or libraries needed on
