@@ -20,12 +20,23 @@
  * 3. This notice may not be removed or altered from any source distribution.
  */
 // xfileselect.c
+
+// 64-bit file sizes and inode numbers in 32-bit builds too, where the C
+// library supports it. Only takes effect if no system header came before
+// (a program that includes this file should define it itself, first).
+// Folders are read without the C library anyway: see "Reading folders".
+#if !defined(_FILE_OFFSET_BITS) && !defined(_FEATURES_H)
+#define _FILE_OFFSET_BITS 64
+#endif
+
 #include "xfileselect.h"
 
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/keysym.h>
 #include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <sys/time.h>
 #include <stdlib.h>
@@ -34,6 +45,9 @@
 #include <strings.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
 
 // Text is drawn with xbmfont (embedded bitmap fonts, xbmfont/), so it looks
 // the same on every X server and file names can be UTF-8. This file provides
@@ -152,7 +166,7 @@ static int fc_font_scale = FC_FONT_SCALE;
 #define FC_RESIZE_SETTLE_MS     80
 #endif
 
-// One directory entry. Type and size are filled in from readdir()'s d_type
+// One directory entry. Type and size are filled in from the listing's type
 // where possible, otherwise by stat() the first time they are needed, and
 // then kept, so drawing and scrolling never touch the disk again.
 typedef struct {
@@ -449,6 +463,113 @@ static int fc_join(char *out, size_t size, const char *dir, const char *name) {
     return (n < 0 || (size_t)n >= size) ? -1 : 0;
 }
 
+// ----------------------------
+// Reading folders
+// ----------------------------
+// A 32-bit readdir() or stat() without large-file support fails with
+// EOVERFLOW when an inode number does not fit in 32 bits, as on overlayfs
+// (e.g. Bookworm Puppy), XFS or btrfs: the folder looks empty or ends early.
+// uClibc built without UCLIBC_HAS_LFS has no 64-bit variant at all. So on
+// Linux folders are read with the getdents64 system call (Linux 2.4 on),
+// which always gives 64-bit inode numbers and the entry type, and a stat()
+// that overflows is answered with open() (folder or not) and lseek() (size).
+// The same approach as in tinyplayx; identifiers here are fc_ only, so a
+// program that wraps opendir()/stat() itself before including this file
+// still builds.
+
+#define FC_DT_UNKNOWN   0
+#define FC_DT_DIR       4
+#define FC_DT_LNK       10
+
+#if defined(__linux__) && defined(SYS_getdents64)
+#ifndef O_DIRECTORY
+#define O_DIRECTORY 0
+#endif
+typedef struct {
+    int fd, pos, len;
+    union { char buf[8192]; long long align; } u;
+} FCDir;
+
+static FCDir *fc_dir_open(const char *path) {
+    int fd = open(path, O_RDONLY | O_DIRECTORY | O_NONBLOCK);
+    if (fd < 0) return NULL;
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+    FCDir *d = malloc(sizeof(*d));
+    if (!d) { close(fd); return NULL; }
+    d->fd = fd;
+    d->pos = d->len = 0;
+    return d;
+}
+
+// Next entry name (valid until the next call) and its FC_DT_* type
+static const char *fc_dir_next(FCDir *d, int *type) {
+    // struct linux_dirent64: u64 d_ino, s64 d_off, u16 d_reclen,
+    // u8 d_type, char d_name[] (0-terminated)
+    unsigned short reclen;
+    const char *r;
+
+    if (d->pos >= d->len) {
+        long n = syscall(SYS_getdents64, d->fd, d->u.buf, sizeof(d->u.buf));
+        if (n <= 0) return NULL;
+        d->len = (int)n;
+        d->pos = 0;
+    }
+    r = d->u.buf + d->pos;
+    memcpy(&reclen, r + 16, sizeof(reclen));
+    if (reclen < 20 || d->pos + reclen > d->len) { d->len = 0; return NULL; }
+    d->pos += reclen;
+    *type = (unsigned char)r[18];
+    return r + 19;
+}
+
+static void fc_dir_close(FCDir *d) {
+    close(d->fd);
+    free(d);
+}
+#else
+// Other systems: the C library
+typedef DIR FCDir;
+
+static FCDir *fc_dir_open(const char *path) { return opendir(path); }
+
+static const char *fc_dir_next(FCDir *d, int *type) {
+    struct dirent *e = readdir(d);
+    if (!e) return NULL;
+    *type = FC_DT_UNKNOWN;
+#ifdef _DIRENT_HAVE_D_TYPE
+    if (e->d_type == DT_DIR) *type = FC_DT_DIR;
+    else if (e->d_type == DT_LNK) *type = FC_DT_LNK;
+    else if (e->d_type != DT_UNKNOWN) *type = 8;   // some other known type
+#endif
+    return e->d_name;
+}
+
+static void fc_dir_close(FCDir *d) { closedir(d); }
+#endif
+
+// stat(), but an EOVERFLOW (inode number or size too big for a 32-bit
+// struct stat) still tells folder from file, and the size where it fits
+static int fc_stat(const char *path, struct stat *st) {
+    int fd;
+    off_t end;
+
+    if (stat(path, st) == 0) return 0;
+    if (errno != EOVERFLOW) return -1;
+
+    memset(st, 0, sizeof(*st));
+    if ((fd = open(path, O_RDONLY | O_DIRECTORY | O_NONBLOCK)) >= 0) {
+        close(fd);
+        st->st_mode = S_IFDIR | 0755;
+        return 0;
+    }
+    if ((fd = open(path, O_RDONLY | O_NONBLOCK)) < 0) return -1;
+    end = lseek(fd, 0, SEEK_END);
+    close(fd);
+    st->st_mode = S_IFREG | 0644;
+    st->st_size = end > 0 ? end : 0;
+    return 0;
+}
+
 // stat() an entry if that has not been done yet; caches type and size
 static void fc_entry_stat(FCContext *fc, FCEntry *e) {
     if (e->stat_state != 0) return;
@@ -456,7 +577,7 @@ static void fc_entry_stat(FCContext *fc, FCEntry *e) {
     char full[4096];
     struct stat st;
     if (fc_join(full, sizeof(full), fc->cwd, e->name) == 0 &&
-        stat(full, &st) == 0) {
+        fc_stat(full, &st) == 0) {
         e->stat_state = 1;
         e->is_dir = S_ISDIR(st.st_mode) ? 1 : 0;
         e->size = (long long)st.st_size;
@@ -511,24 +632,22 @@ static void fc_load_files(FCContext *fc, const char *path) {
         fc_add_entry(fc, ".", 1);
     fc_add_entry(fc, "..", 1);  // always there, also if the folder can't be read
 
-    DIR *dir = opendir(path);
+    FCDir *dir = fc_dir_open(path);
     if (!dir) return;
 
-    struct dirent *entry;
-    while ((entry = readdir(dir))) {
-        const char *name = entry->d_name;
+    const char *name;
+    int type;
+    while ((name = fc_dir_next(dir, &type))) {
         if (name[0] == '.' && (name[1] == '\0' ||
                                (name[1] == '.' && name[2] == '\0')))
             continue;
 
-        // The type usually comes with readdir() itself (d_type), which costs
+        // The type usually comes with the folder listing itself, which costs
         // no disk access; only symlinks and file systems that do not fill
         // it in need a stat() to tell directories from files.
         int is_dir = -1;
-#ifdef _DIRENT_HAVE_D_TYPE
-        if (entry->d_type == DT_DIR) is_dir = 1;
-        else if (entry->d_type != DT_UNKNOWN && entry->d_type != DT_LNK) is_dir = 0;
-#endif
+        if (type == FC_DT_DIR) is_dir = 1;
+        else if (type != FC_DT_UNKNOWN && type != FC_DT_LNK) is_dir = 0;
         if (fc_add_entry(fc, name, is_dir) != 0) break;
 
         // Only a filter needs the type now; without one, nothing is stat'ed
@@ -542,7 +661,7 @@ static void fc_load_files(FCContext *fc, const char *path) {
         }
     }
 
-    closedir(dir);
+    fc_dir_close(dir);
     qsort(fc->files, fc->file_count, sizeof(FCEntry), compare_files);
 }
 

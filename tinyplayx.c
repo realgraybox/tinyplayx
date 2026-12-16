@@ -26,8 +26,8 @@
    32-bit readdir()/stat() fails with EOVERFLOW on file systems that hand out
    inode numbers above 2^32 (overlayfs, XFS, btrfs ...): folders look empty.
    A C library without large-file support (uClibc without UCLIBC_HAS_LFS)
-   ignores this, so folders are read and files looked at by the code under
-   "Folders without the C library" below as well. */
+   ignores this, so folders are read with xfileselect's fc_dir_open() /
+   fc_dir_next() (getdents64) and files looked at with its fc_stat(). */
 #ifndef _FILE_OFFSET_BITS
 #define _FILE_OFFSET_BITS 64
 #endif
@@ -59,7 +59,6 @@
 #include <unistd.h>
 #ifdef __linux__
 #include <sys/prctl.h>
-#include <sys/syscall.h>
 #endif
 
 #ifndef PATH_MAX
@@ -68,104 +67,6 @@
 /* SA_RESTART is POSIX 2008; old uClibc hides it (see tinyplay's volume.h) */
 #ifndef SA_RESTART
 #define SA_RESTART 0x10000000
-#endif
-
-/* ------------------------------------------------------------------------- */
-/* Folders without the C library                                             */
-/* ------------------------------------------------------------------------- */
-/* A 32-bit readdir() and stat() without large-file support fail with
- * EOVERFLOW for an inode number above 2^32: on overlayfs (Bookworm Puppy),
- * XFS, btrfs ... a folder then looks empty or ends early. So folders are
- * read with the kernel's getdents64 (Linux 2.4 on), which always gives 64-bit
- * inode numbers, and a stat() that overflows is replaced by open() (folder
- * or file) and lseek() (size). The macros at the end send the playlist code
- * and xfileselect.c here too, whatever the C library was built with. */
-#if defined(__linux__) && defined(SYS_getdents64)
-#ifndef O_DIRECTORY
-#define O_DIRECTORY 0
-#endif
-struct xp_dirent { unsigned char d_type; char d_name[256]; };
-typedef struct {
-    int fd, pos, len;
-    struct xp_dirent ent;
-    union { char buf[8192]; long long align; } u;
-} XP_DIR;
-
-static XP_DIR *xp_opendir(const char *path)
-{
-    XP_DIR *d;
-    int fd = open(path, O_RDONLY | O_DIRECTORY | O_NONBLOCK);
-    if (fd < 0) return NULL;
-    fcntl(fd, F_SETFD, FD_CLOEXEC);
-    if (!(d = malloc(sizeof *d))) { close(fd); return NULL; }
-    d->fd = fd;
-    d->pos = d->len = 0;
-    return d;
-}
-
-static struct xp_dirent *xp_readdir(XP_DIR *d)
-{
-    /* struct linux_dirent64: u64 d_ino, s64 d_off, u16 d_reclen,
-       u8 d_type, char d_name[] */
-    unsigned short reclen;
-    const char *r;
-    if (d->pos >= d->len) {
-        long n = syscall(SYS_getdents64, d->fd, d->u.buf, sizeof d->u.buf);
-        if (n <= 0) return NULL;
-        d->len = (int)n;
-        d->pos = 0;
-    }
-    r = d->u.buf + d->pos;
-    memcpy(&reclen, r + 16, sizeof reclen);
-    if (reclen < 20) { d->len = 0; return NULL; }
-    d->pos += reclen;
-    d->ent.d_type = (unsigned char)r[18];
-    snprintf(d->ent.d_name, sizeof d->ent.d_name, "%s", r + 19);
-    return &d->ent;
-}
-
-static int xp_closedir(XP_DIR *d)
-{
-    int r = close(d->fd);
-    free(d);
-    return r;
-}
-
-static int xp_stat(const char *path, struct stat *st)
-{
-    int fd;
-    off_t end;
-    if (stat(path, st) == 0) return 0;
-    if (errno != EOVERFLOW) return -1;
-    /* the inode number (or size) does not fit: ask without stat() */
-    memset(st, 0, sizeof *st);
-    if ((fd = open(path, O_RDONLY | O_DIRECTORY | O_NONBLOCK)) >= 0) {
-        close(fd);
-        st->st_mode = S_IFDIR | 0755;
-        return 0;
-    }
-    if ((fd = open(path, O_RDONLY | O_NONBLOCK)) < 0) return -1;
-    end = lseek(fd, 0, SEEK_END);
-    close(fd);
-    st->st_mode = S_IFREG | 0644;
-    st->st_size = end > 0 ? end : 0;
-    return 0;
-}
-
-#define DIR XP_DIR
-#define dirent xp_dirent
-#define opendir xp_opendir
-#define readdir xp_readdir
-#define closedir xp_closedir
-#define stat(p, s) xp_stat(p, s)
-#ifndef _DIRENT_HAVE_D_TYPE
-#define _DIRENT_HAVE_D_TYPE
-#endif
-#ifndef DT_UNKNOWN
-#define DT_UNKNOWN 0
-#define DT_DIR 4
-#define DT_LNK 10
-#endif
 #endif
 
 #define XBMFONT_STATIC
@@ -426,7 +327,7 @@ static void absolute(char *out, size_t n, const char *dir, const char *p)
 static int is_dir(const char *p)
 {
     struct stat st;
-    return stat(p, &st) == 0 && S_ISDIR(st.st_mode);
+    return fc_stat(p, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
 static void mkdirs(const char *path)        /* every folder above path */
@@ -675,27 +576,27 @@ static int load_m3u(const char *path, int state);
 static int add_path(const char *path, int explicit, int depth)
 {
     struct stat st;
-    if (stat(path, &st)) {
+    if (fc_stat(path, &st)) {
         msg(1, "%s: %s", base_name(path), strerror(errno));
         return 0;
     }
     if (S_ISDIR(st.st_mode)) {
-        DIR *d;
-        struct dirent *e;
+        FCDir *d;
+        const char *name;
         char **names = NULL, buf[PATH_MAX];
-        int n = 0, cap = 0, i, added = 0;
-        if (depth > 16 || !(d = opendir(path))) return 0;
-        while ((e = readdir(d))) {
-            if (e->d_name[0] == '.') continue;
+        int n = 0, cap = 0, i, added = 0, type;
+        if (depth > 16 || !(d = fc_dir_open(path))) return 0;
+        while ((name = fc_dir_next(d, &type))) {     /* getdents64 (xfileselect) */
+            if (name[0] == '.') continue;
             if (n == cap) {
                 char **nn = realloc(names, (size_t)(cap = cap ? cap * 2 : 64) * sizeof *names);
                 if (!nn) break;
                 names = nn;
             }
-            if (!(names[n] = strdup(e->d_name))) break;
+            if (!(names[n] = strdup(name))) break;
             n++;
         }
-        closedir(d);
+        fc_dir_close(d);
         qsort(names, (size_t)n, sizeof *names, natcmp_p);
         for (i = 0; i < n; i++) {
             snprintf(buf, sizeof buf, "%s/%s", path, names[i]);
