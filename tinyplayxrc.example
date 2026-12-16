@@ -1,0 +1,49 @@
+# tinyplayx 1.0 settings: key = value. Lines starting with # are comments;
+# so is the rest of a line after a space and #.
+# Read from $TINYPLAYXRC, else $XDG_CONFIG_HOME/tinyplayx/tinyplayxrc
+# (~/.config/tinyplayx/tinyplayxrc), else ~/.tinyplayxrc.
+
+# the player: tinyplay (searched in PATH) or a path to it
+engine = tinyplay
+# auto, pulse, oss or tinyalsa
+backend = auto
+# built-in fonts: 6x13 (make ALL_FONTS=1 for all)
+font = 6x13
+# whole-number font scaling, or auto (from the screen height)
+scale = 1
+# the title of the track playing in bold (with font 6x13)
+bold_title = 1
+# window size for a 13 px font; grows with the font
+width = 460
+height = 420
+# volume in percent at start, when there is no saved session
+volume = 100
+# off, all or one (one loops without gaps: tinyplay -r -1)
+repeat = off
+shuffle = 0
+# keep the playlist, volume and position between sessions
+remember = 1
+# seconds a message stays in the bottom bar (errors twice as long)
+message_time = 5
+# files added from folders (a file named on its own plays whatever its name)
+extensions = .mp3,.flac,.ogg,.oga,.opus,.wav,.mid,.midi,.rmi,.kar
+# first folder of the file dialog; empty = home
+start_dir = 
+
+# Colours: #rrggbb, 0xrrggbb or an X colour name. The file dialog uses them too.
+background   = #1c1c1c
+foreground   = #d0d0d0
+dim          = #808080
+accent       = #5a9ae0
+select_bg    = #3a3a3a
+select_fg    = #ffffff
+panel_bg     = #262626
+panel_fg     = #ffffff
+button_bg    = #363636
+button_fg    = #e0e0e0
+button_hover = #4a4a4a
+button_on    = #2f5f8f
+status_bg    = #262626
+status_fg    = #b0b0b0
+error        = #ff7a6a
+border       = #444444

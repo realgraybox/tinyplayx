@@ -1,0 +1,174 @@
+# tinyplayx
+
+A small X11 music player in front of [tinyplay](https://github.com/realgraybox/tinyplay).
+One C file, Xlib only: no toolkit, no Python, no fonts or libraries needed on
+the machine it runs on.
+
+    tinyplayx [-c rcfile] [-d] [file | folder | playlist.m3u ...]
+    tinyplayx -i file...
+
+- Playlist: add files, whole folders (with subfolders, in natural order:
+  "2 x" before "10 x") and .m3u playlists; save the playlist as .m3u.
+- Play, pause, stop, back, next; double-click or Enter plays a track.
+  Back goes to the start of the track, or within its first 3 s to the one
+  before, like tinyplay-ui.sh.
+- Shuffle (each track once per round, back goes through what was played),
+  repeat off / all / one. Repeat one uses `tinyplay -r -1`, so a loop has
+  no gap.
+- Volume and mute in tinyplay's 3 dB steps. They change the player's own
+  volume (signals, as tinyctl.sh does) and carry over from track to track.
+- Title and artist (ID3v1/v2.2-2.4, Vorbis comments in FLAC/Ogg/Opus, RIFF
+  INFO, MIDI track name), format line and duration for the track playing,
+  read from the file itself. `tinyplayx -i file...` prints them.
+- Progress bar and time. tinyplay cannot seek, so the bar shows where you
+  are but cannot be dragged.
+- Drop files and folders from a file manager (XDND v5, from xpmdnd); they
+  go in where they are dropped.
+- File dialog: xfileselect, run in a child process, so playback and
+  the next track carry on while it is open.
+- Text: xbmfont, built in. UTF-8 names and tags (and old 8-bit names as
+  Windows-1252), the same look on every X server; `scale = 2` (or `auto`)
+  for large screens.
+- Bottom bar: messages (a player's error output, what was added or saved),
+  hints for the button or file under the pointer, and the "Save playlist
+  as" prompt.
+- Colours, font, size, engine, backend and more in an rc file.
+- Remembers the playlist, volume, repeat, shuffle and position between
+  sessions (`remember = 0` turns that off).
+- Compact view (controls only), a key help page (`?`), media keys while
+  the window has the focus, mouse wheel over the controls for volume.
+- Pausing from outside (`tinyctl.sh toggle`) is noticed, and so are volume
+  changes (from the players' own messages).
+
+## Build
+
+    make                      # 6x13 font (and its bold)
+    make ALL_FONTS=1          # all xbmfont sizes, 5x8 to 10x20 (+57 KB)
+    make STATIC=1             # static; i386 toolchains link statically anyway
+    make CC=i386-linux-uclibc-gcc
+    make rc                   # tinyplayxrc.example: every setting at its default
+
+tinyplayx.c includes `xfileselect.c` (unchanged from realgraybox/xfileselect)
+and `xbmfont/` (header and fonts from realgraybox/xbmfont).
+
+Sizes, x86-64, stripped: 93 KB dynamic with glibc; 244 KB static with musl
+and a libX11 built without XKB, XCMS and Xlib locales (see below). A
+static 32-bit uClibc build should be about half the musl one.
+
+### 32-bit builds and large inode numbers
+
+A 32-bit program on a 64-bit kernel gets EOVERFLOW from readdir() and
+stat() as soon as an inode number is above 2^32, which overlayfs (Bookworm
+Puppy), XFS and btrfs hand out: folders then look empty, or end at the
+first such entry. tinyplayx defines `_FILE_OFFSET_BITS 64`, but a C library
+without large-file support (uClibc without `UCLIBC_HAS_LFS`) ignores that.
+So tinyplayx reads folders with the kernel's `getdents64` itself (Linux 2.4
+on), and where stat() overflows it asks open() whether a name is a folder
+and lseek() for a file's size. A few macros route xfileselect.c through the
+same code, so it works with any C library. A file larger than 2 GB still
+needs large-file support to be opened at all.
+
+### A small static libX11
+
+A stock static libX11 adds about 900 KB: XOpenDisplay pulls in Xlib's locale
+machinery, whose UTF-8 conversion tables alone are 430 KB. tinyplayx needs
+none of it (xbmfont draws the text), so:
+
+    ./configure --disable-shared --enable-static --disable-xkb \
+        --disable-xlocale --disable-xcms --disable-xf86bigfont \
+        --disable-loadable-i18n --disable-composecache
+
+`--disable-xlocale` is marked experimental and libX11 1.8.7 then leaves
+four symbols undefined. Link a file with these hooks (the Xlib part of the
+program then comes to about 52 KB):
+
+```c
+#include <strings.h>
+#include <stddef.h>
+void *_XlcCurrentLC(void) { return NULL; }
+int _XlcNCompareISOLatin1(const char *a, const char *b, int n) { return strncasecmp(a, b, n); }
+void *_XrmInitParseInfo(void **state) { if (state) *state = NULL; return NULL; }
+void *_Xi18n_lock, *_conv_lock;
+```
+
+## Settings
+
+`tinyplayx -d` prints every setting in effect as an rc file:
+
+    mkdir -p ~/.config/tinyplayx
+    tinyplayx -d > ~/.config/tinyplayx/tinyplayxrc
+
+The rc file is `$TINYPLAYXRC`, else `$XDG_CONFIG_HOME/tinyplayx/tinyplayxrc`
+(`~/.config/tinyplayx/tinyplayxrc`), else `~/.tinyplayxrc`; `-c FILE` names one.
+Lines are `key = value`; `#` starts a comment at the start of a line or
+after a space. Colours are `#rrggbb`, `0xrrggbb` or X colour names, and the
+file dialog uses them too. A light theme:
+
+    background   = #fbfbf8
+    foreground   = #202020
+    dim          = #8a8a8a
+    accent       = #c8501e
+    select_bg    = #e4e0d8
+    select_fg    = #000000
+    panel_bg     = #efece6
+    panel_fg     = #000000
+    button_bg    = #ffffff
+    button_fg    = #303030
+    button_hover = #f4dccf
+    button_on    = #f0b9a0
+    status_bg    = #efece6
+    status_fg    = #505050
+    error        = #b00020
+    border       = #c9c4bb
+
+The session (playlist plus one `#TINYPLAYX` line of settings) is kept in
+`~/.config/tinyplayx/state.m3u`, an ordinary playlist.
+
+## Keys
+
+    Enter, double-click   play the selected track
+    Space, p              pause / go on
+    s                     stop
+    n, Right / b, Left    next / back
+    +  -  m               louder / softer / mute
+    z  r                  shuffle on/off, repeat off/all/one
+    Up Down PgUp PgDn     select; Home / End; j: the track playing
+    Shift+Up, Shift+Down  move the selected track
+    a  f  o               add files / a folder / a playlist
+    w                     save the playlist (bottom bar; Enter, Esc, Ctrl+U)
+    Delete, Shift+Delete  remove the selected track / clear the playlist
+    c                     compact window
+    ?, F1                 key help
+    q                     quit (the session is kept)
+
+## How it drives tinyplay
+
+Each track is one player process:
+`tinyplay -v VOLUME [-b BACKEND] [-r -1] FILE`. Its error output is read
+and shown in the bottom bar; after ten failures in a row (or a whole
+playlist's worth) tinyplayx stops instead of running through the list.
+Pause is SIGSTOP/SIGCONT, volume SIGUSR1/SIGUSR2, mute SIGURG, stop SIGTERM
+(followed by SIGCONT, so a paused player can end). tinyplayx waits for a
+stopped player to exit before starting the next, so a device that only one
+program can open (OSS, ALSA hw:) is free again.
+
+Two signals of the same kind sent before the player has run count as one,
+so volume steps go out 30 ms apart, and steps made while paused are sent
+when playback goes on. A track started while muted starts at `-v 0`; unmuting
+then raises it step by step to the volume set. The player is told to die
+with tinyplayx (PR_SET_PDEATHSIG), so a crash or kill of tinyplayx leaves no
+orphaned player behind.
+
+## Ideas for tinyplay that tinyplayx would use
+
+- A start position (e.g. `-s SECONDS`): seeking by click on the progress bar.
+- The playing position on stderr now and then (or on a signal): exact time
+  for MIDI, which tinyplayx now times from when the player starts.
+- A signal for "end after this pass": switching repeat one off would then
+  stop the loop at its end instead of at the next Next/Stop.
+
+## Licence
+
+tinyplayx.c: zlib - see LICENSE. The drag and drop code is from xpmdnd.
+xfileselect.c/.h and xbmfont/ keep their own licences (zlib; the fonts are
+public domain).
