@@ -1,4 +1,4 @@
-# tinyplayx 1.0 settings: key = value. Lines starting with # are comments;
+# tinyplayx 1.0.0 settings: key = value. Lines starting with # are comments;
 # so is the rest of a line after a space and #.
 # Read from $TINYPLAYXRC, else $XDG_CONFIG_HOME/tinyplayx/tinyplayxrc
 # (~/.config/tinyplayx/tinyplayxrc), else ~/.tinyplayxrc.
