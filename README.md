@@ -5,8 +5,11 @@ A small X11 music player in front of [tinyplay](https://github.com/realgraybox/t
 One C file, Xlib only: no toolkit, no Python, no fonts or libraries needed on
 the machine it runs on.
 
-    tinyplayx [-c rcfile] [-d] [file | folder | playlist.m3u ...]
+    tinyplayx [-c rcfile] [-d] [-e] [-n] [file | folder | playlist.m3u ...]
     tinyplayx -i file...
+
+    -e   add the files without playing them
+    -n   a new tinyplayx, even if one is running
 
 - Playlist: add files, whole folders (with subfolders, in natural order:
   "2 x" before "10 x") and .m3u playlists; save the playlist as .m3u.
@@ -40,6 +43,13 @@ the machine it runs on.
   sessions (`remember = 0` turns that off).
 - Compact view (controls only), a key help page (`?`), media keys while
   the window has the focus, mouse wheel over the controls for volume.
+- One tinyplayx per display: files opened while it runs (from a file
+  manager, `tinyplayx song.mp3`) go to it and play, or with `-e` are only
+  added; started from the menu, the running one comes to the front.
+  `single_instance = 0` or `-n` for one more.
+- Installs as a desktop application: menu entry, "Open with" for audio
+  files, icons in all the usual sizes, and a man page. The window icon is
+  drawn in the rc colours.
 - Pausing from outside (`tinyctl.sh toggle`) is noticed, and so are volume
   changes (from the players' own messages). A player stopped from outside
   (`tinyctl.sh stop`, kill) stops playback; the next track does not start.
@@ -51,6 +61,33 @@ the machine it runs on.
     make STATIC=1             # static; i386 toolchains link statically anyway
     make CC=i386-linux-uclibc-gcc
     make rc                   # tinyplayxrc.example: every setting at its default
+
+### Install
+
+    make install                      # /usr/local
+    make install PREFIX=/usr          # e.g. Puppy: its menu is built from /usr/share
+    make install DESTDIR=pkg PREFIX=/usr   # into a package
+    make install-bin                  # the program only
+    make uninstall                    # the same PREFIX/DESTDIR as install
+
+`make install` puts in:
+
+    bin/tinyplayx
+    share/applications/tinyplayx.desktop          menu entry, "Open with"
+    share/icons/hicolor/{16..256}/apps/tinyplayx.png, scalable/apps/tinyplayx.svg
+    share/pixmaps/tinyplayx.png                   48 px, for older window managers (JWM ...)
+    share/man/man1/tinyplayx.1
+    share/metainfo/io.github.realgraybox.tinyplayx.metainfo.xml   software centres
+
+and, without DESTDIR, refreshes the menu and icon caches where
+`update-desktop-database` and `gtk-update-icon-cache` exist. Desktops pick
+the new entry up by themselves; on Puppy, `fixmenus` and a restart of JWM
+rebuild the menu. The desktop file's "Add to the playlist" action runs
+`tinyplayx -e`.
+
+The icons come from `desktop/tinyplayx.svg`; `make icons` makes the PNGs
+again (rsvg-convert). The window icon is drawn by tinyplayx.c from the
+same shapes, so a change to the one goes in the other too.
 
 tinyplayx.c includes `xfileselect.c` (unchanged from realgraybox/xfileselect)
 and `xbmfont/` (header and fonts from realgraybox/xbmfont).
@@ -158,6 +195,8 @@ The session (playlist plus one `#TINYPLAYX` line of settings) is kept in
     ?, F1                 key help
     q                     quit (the session is kept)
 
+The same, with the options and files, in `man tinyplayx`.
+
 ## How it drives tinyplay
 
 Each track is one player process:
@@ -189,6 +228,18 @@ options with their usage and status 2. tinyplayx then plays without them:
 without -s, jumping is off (the bar says so); without -m and -t, the time
 shown is counted from when the player started, and a track started muted
 starts at -v 0 and is raised step by step when unmuted.
+
+## One tinyplayx per display
+
+The tinyplayx running owns the X selection `TINYPLAYX_INSTANCE`. A second
+one started with files appends them to the `TINYPLAYX_COMMAND` property of
+the owner's window (a mode letter: P play, E add, R raise; then each path,
+made absolute, after a newline; then a 0 byte) and exits; started without
+files, it only asks the running one to come to the front. Appending is one
+X request, so several started at once (a file manager opening files one by
+one) do not mix, and the owner reads and deletes the property in one
+request. If the owner has just gone, the new one starts as usual. Nothing
+but the X server is involved: no socket, no file, nothing left behind.
 
 ## Ideas for tinyplay that tinyplayx would use
 

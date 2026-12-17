@@ -23,6 +23,9 @@ repeat = off
 shuffle = 0
 # keep the playlist, volume and position between sessions
 remember = 1
+# files opened while tinyplayx runs (file manager, menu) go to it
+# instead of starting another one; -n starts another anyway
+single_instance = 1
 # seconds a message stays in the bottom bar (errors twice as long)
 message_time = 5
 # files added from folders (a file named on its own plays whatever its name)
