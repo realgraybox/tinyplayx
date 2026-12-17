@@ -66,11 +66,11 @@ the machine it runs on.
 
     make install                      # /usr/local
     make install PREFIX=/usr          # e.g. Puppy: its menu is built from /usr/share
-    make install DESTDIR=pkg PREFIX=/usr   # into a package
+    make install DESTDIR=pkg PREFIX=/usr   # into a package (dir2pet, ...)
     make install-bin                  # the program only
     make uninstall                    # the same PREFIX/DESTDIR as install
 
-`make install` puts in:
+`make install` runs `install.sh`, which puts in:
 
     bin/tinyplayx
     share/applications/tinyplayx.desktop          menu entry, "Open with"
@@ -78,12 +78,35 @@ the machine it runs on.
     share/pixmaps/tinyplayx.png                   48 px, for older window managers (JWM ...)
     share/man/man1/tinyplayx.1
     share/metainfo/io.github.realgraybox.tinyplayx.metainfo.xml   software centres
+    share/doc/tinyplayx/                          README.md, LICENSE,
+                                                  THIRD-PARTY-NOTICES, tinyplayxrc.example
 
 and, without DESTDIR, refreshes the menu and icon caches where
 `update-desktop-database` and `gtk-update-icon-cache` exist. Desktops pick
 the new entry up by themselves; on Puppy, `fixmenus` and a restart of JWM
 rebuild the menu. The desktop file's "Add to the playlist" action runs
 `tinyplayx -e`.
+
+tinyplayx needs tinyplay to play anything: `engine = tinyplay` in the rc
+file finds it in PATH (or give its path).
+
+### Release archives
+
+    make dist VERSION=1.0.0 PLATFORM=i386-linux-uclibc-static
+
+makes `tinyplayx-1.0.0-i386-linux-uclibc-static.tar.gz` and its `.sha256`:
+the program as built, `install.sh`, the desktop files, icons, man page,
+README, LICENSE, THIRD-PARTY-NOTICES and the example rc file, laid out as
+in the source. Unpacked, it installs the same way:
+
+    ./install.sh                       # /usr/local
+    PREFIX=/usr ./install.sh
+    ./install.sh -u                    # remove again
+
+VERSION must be the one in tinyplayx.c (`tinyplayx --version`). A static
+build contains the X libraries and the C library: THIRD-PARTY-NOTICES
+has their licenses, and for uClibc (LGPL 2.1) its source goes with the
+release as a download of its own.
 
 The icons come from `desktop/tinyplayx.svg`; `make icons` makes the PNGs
 again (rsvg-convert). The window icon is drawn by tinyplayx.c from the

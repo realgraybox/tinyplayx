@@ -84,7 +84,7 @@
 #endif
 
 #define XP_NAME "tinyplayx"
-#define XP_VERSION "1.0"
+#define XP_VERSION "1.0.0"
 
 static const struct { const char *name; const xbf_font *font; } fonts[] = {
     { "6x13", &xbf_fixed_6x13 },
@@ -2798,6 +2798,7 @@ static void usage(void)
            "  -d       print the settings in effect as an rc file, and exit\n"
            "  -e       add the files to the playlist without playing them\n"
            "  -n       a new tinyplayx, even if one is running\n"
+           "  -V       print the version (also --version)\n"
            "  -i       print the title, format and duration tinyplayx reads from files\n"
            "Files named here are added and the first one plays; with none, the last\n"
            "session's playlist comes back. If tinyplayx is running already, the files\n"
@@ -2826,6 +2827,7 @@ int main(int argc, char **argv)
             return 0;
         }
         else if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) { usage(); return 0; }
+        else if (!strcmp(argv[i], "-V") || !strcmp(argv[i], "--version")) { puts(XP_NAME " " XP_VERSION); return 0; }
         else if (!strcmp(argv[i], "-e")) enqueue = 1;
         else if (!strcmp(argv[i], "-n")) new_one = 1;
         else if (!strcmp(argv[i], "--")) { while (++i < argc) fargs[files++] = argv[i]; }

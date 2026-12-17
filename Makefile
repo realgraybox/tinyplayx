@@ -3,7 +3,6 @@ PREFIX ?= /usr/local
 BINDIR ?= $(PREFIX)/bin
 DATADIR ?= $(PREFIX)/share
 MANDIR ?= $(DATADIR)/man
-ICONDIR = $(DATADIR)/icons/hicolor
 ICON_SIZES = 16 22 24 32 48 64 128 256
 APPID   = io.github.realgraybox.tinyplayx
 
@@ -34,7 +33,7 @@ ifeq ($(ALL_FONTS),1)
     CPPFLAGS += -DXP_ALL_FONTS
 endif
 
-.PHONY: all clean install install-bin uninstall rc icons
+.PHONY: all clean install install-bin uninstall rc icons dist
 
 all: $(TARGET)
 
@@ -47,43 +46,42 @@ tinyplayx.o: tinyplayx.c xfileselect.c xfileselect.h xbmfont/xbmfont.h
 rc: $(TARGET)
 	./$(TARGET) -c /dev/null -d > tinyplayxrc.example
 
-# Menu and icon caches: refreshed after a direct install or uninstall, not
-# into a package (DESTDIR); the package manager does that.
-UPDATE_CACHES = @if [ -z "$(DESTDIR)" ]; then \
-		command -v update-desktop-database >/dev/null && update-desktop-database -q $(DATADIR)/applications; \
-		command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q -t $(ICONDIR); \
-		true; \
-	fi
-
-# make install: the program, its menu entry (desktop file), icons, man page
-# and AppStream data. make install-bin: the program only.
-install: install-bin
-	install -d $(DESTDIR)$(DATADIR)/applications $(DESTDIR)$(DATADIR)/pixmaps \
-		$(DESTDIR)$(ICONDIR)/scalable/apps $(DESTDIR)$(MANDIR)/man1 $(DESTDIR)$(DATADIR)/metainfo
-	install -m 644 desktop/tinyplayx.desktop $(DESTDIR)$(DATADIR)/applications/
-	for s in $(ICON_SIZES); do \
-		install -d $(DESTDIR)$(ICONDIR)/$${s}x$${s}/apps && \
-		install -m 644 desktop/icons/tinyplayx-$$s.png $(DESTDIR)$(ICONDIR)/$${s}x$${s}/apps/tinyplayx.png || exit 1; \
-	done
-	install -m 644 desktop/tinyplayx.svg $(DESTDIR)$(ICONDIR)/scalable/apps/
-	install -m 644 desktop/icons/tinyplayx-48.png $(DESTDIR)$(DATADIR)/pixmaps/tinyplayx.png
-	install -m 644 tinyplayx.1 $(DESTDIR)$(MANDIR)/man1/
-	install -m 644 desktop/$(APPID).metainfo.xml $(DESTDIR)$(DATADIR)/metainfo/
-	$(UPDATE_CACHES)
+# make install: the program, its menu entry (desktop file), icons, man page,
+# AppStream data and documentation, by install.sh (which a release archive
+# has too). make install-bin: the program only.
+install: $(TARGET)
+	DESTDIR="$(DESTDIR)" PREFIX="$(PREFIX)" BINDIR="$(BINDIR)" DATADIR="$(DATADIR)" \
+		MANDIR="$(MANDIR)" sh ./install.sh
 
 install-bin: $(TARGET)
 	install -d $(DESTDIR)$(BINDIR)
 	install -m 755 $(TARGET) $(DESTDIR)$(BINDIR)/
 
 uninstall:
-	rm -f $(DESTDIR)$(BINDIR)/$(TARGET)
-	rm -f $(DESTDIR)$(DATADIR)/applications/tinyplayx.desktop
-	for s in $(ICON_SIZES); do rm -f $(DESTDIR)$(ICONDIR)/$${s}x$${s}/apps/tinyplayx.png; done
-	rm -f $(DESTDIR)$(ICONDIR)/scalable/apps/tinyplayx.svg
-	rm -f $(DESTDIR)$(DATADIR)/pixmaps/tinyplayx.png
-	rm -f $(DESTDIR)$(MANDIR)/man1/tinyplayx.1
-	rm -f $(DESTDIR)$(DATADIR)/metainfo/$(APPID).metainfo.xml
-	$(UPDATE_CACHES)
+	DESTDIR="$(DESTDIR)" PREFIX="$(PREFIX)" BINDIR="$(BINDIR)" DATADIR="$(DATADIR)" \
+		MANDIR="$(MANDIR)" sh ./install.sh -u
+
+# make dist VERSION=1.0.0 PLATFORM=i386-linux-uclibc-static
+#   release archive tinyplayx-VERSION-PLATFORM.tar.gz (+ .sha256): the
+#   program as built, install.sh, the desktop files, icons, man page,
+#   README, LICENSE, THIRD-PARTY-NOTICES, the example rc file
+DIST = tinyplayx-$(VERSION)-$(PLATFORM)
+
+dist: $(TARGET)
+	@test -n "$(VERSION)" && test -n "$(PLATFORM)" || \
+		{ echo "usage: make dist VERSION=1.0.0 PLATFORM=i386-linux-uclibc-static"; exit 1; }
+	@grep -q 'XP_VERSION "$(VERSION)"' tinyplayx.c || \
+		{ echo "VERSION $(VERSION) is not XP_VERSION in tinyplayx.c"; exit 1; }
+	rm -rf $(DIST) $(DIST).tar.gz
+	mkdir -p $(DIST)/desktop/icons
+	cp $(TARGET) install.sh tinyplayx.1 README.md LICENSE THIRD-PARTY-NOTICES tinyplayxrc.example $(DIST)/
+	cp desktop/tinyplayx.desktop desktop/tinyplayx.svg desktop/$(APPID).metainfo.xml $(DIST)/desktop/
+	cp desktop/icons/*.png $(DIST)/desktop/icons/
+	chmod 755 $(DIST)/$(TARGET) $(DIST)/install.sh
+	tar -cf - $(DIST) | gzip -9 > $(DIST).tar.gz
+	sha256sum $(DIST).tar.gz > $(DIST).tar.gz.sha256
+	rm -rf $(DIST)
+	@echo "$(DIST).tar.gz"
 
 # the PNG icons from desktop/tinyplayx.svg (needs rsvg-convert)
 icons:
@@ -93,3 +91,4 @@ icons:
 
 clean:
 	rm -f $(TARGET) $(OBJS)
+	rm -rf tinyplayx-*-*/
