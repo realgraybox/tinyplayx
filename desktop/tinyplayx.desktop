@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Name=tinyplayx
+GenericName=Music Player
+Comment=Small music player for tinyplay: MP3, FLAC, Ogg, Opus, WAV and MIDI
+Exec=tinyplayx %F
+Icon=tinyplayx
+Terminal=false
+StartupNotify=false
+StartupWMClass=TinyPlayX
+Categories=AudioVideo;Audio;Player;
+Keywords=music;audio;player;playlist;midi;mp3;flac;ogg;wav;tinyplay;
+MimeType=audio/mpeg;audio/x-mp3;audio/flac;audio/x-flac;audio/ogg;audio/x-vorbis+ogg;audio/vorbis;audio/opus;audio/x-opus+ogg;audio/wav;audio/x-wav;audio/vnd.wave;audio/midi;audio/x-midi;audio/sp-midi;audio/x-mpegurl;audio/mpegurl;
+Actions=Enqueue;
+
+[Desktop Action Enqueue]
+Name=Add to the playlist
+Exec=tinyplayx -e %F

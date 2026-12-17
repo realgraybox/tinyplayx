@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.realgraybox.tinyplayx</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Zlib</project_license>
+  <name>tinyplayx</name>
+  <summary>Small music player for the tinyplay players</summary>
+  <developer id="io.github.realgraybox">
+    <name>M. Glargaard</name>
+  </developer>
+  <description>
+    <p>
+      tinyplayx is a playlist player in front of tinyplay, a set of very small
+      audio players for MP3, FLAC, Ogg Vorbis, Opus, WAV and MIDI. It needs
+      Xlib only: no toolkit, and fonts built in, so a static build runs
+      without anything else installed.
+    </p>
+    <ul>
+      <li>Playlists of files, folders and M3U playlists, by file dialog or drag and drop</li>
+      <li>Shuffle, repeat all, and gapless repeat of one track</li>
+      <li>Volume and mute, and jumping by clicking or dragging the time bar</li>
+      <li>Title, artist and length read from the files, MIDI included</li>
+      <li>Colours, font and size in a plain settings file</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">tinyplayx.desktop</launchable>
+  <url type="homepage">https://github.com/realgraybox/tinyplayx</url>
+  <url type="bugtracker">https://github.com/realgraybox/tinyplayx/issues</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>A playlist playing</caption>
+      <image>https://raw.githubusercontent.com/realgraybox/tinyplayx/main/tinyplayx.png</image>
+    </screenshot>
+  </screenshots>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Audio</category>
+    <category>Player</category>
+  </categories>
+  <provides>
+    <binary>tinyplayx</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="1.0" date="2026-12-17"/>
+  </releases>
+</component>

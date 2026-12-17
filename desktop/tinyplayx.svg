@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- tinyplayx icon. The same shapes are drawn by tinyplayx.c (window icon):
+       keep the two in step. -->
+  <rect x="12" y="12" width="232" height="232" rx="48" fill="#262626"/>
+  <rect x="12" y="12" width="232" height="232" rx="48" fill="none" stroke="#444444" stroke-width="4"/>
+  <g fill="#5a9ae0">
+    <ellipse cx="86" cy="182" rx="34" ry="24" transform="rotate(-25 86 182)"/>
+    <ellipse cx="178" cy="160" rx="34" ry="24" transform="rotate(-25 178 160)"/>
+    <rect x="106" y="70" width="14" height="110"/>
+    <rect x="198" y="48" width="14" height="110"/>
+    <polygon points="106,70 212,48 212,76 106,98"/>
+  </g>
+</svg>

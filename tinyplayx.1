@@ -1,0 +1,122 @@
+.TH TINYPLAYX 1 2026-12-17 "tinyplayx 1.0" "User Commands"
+.SH NAME
+tinyplayx \- small X11 music player for the tinyplay players
+.SH SYNOPSIS
+.B tinyplayx
+.RB [ \-c
+.IR rcfile ]
+.RB [ \-e ]
+.RB [ \-n ]
+.RI [ file " | " folder " | " playlist.m3u " ...]"
+.br
+.B tinyplayx \-d
+.RB [ \-c
+.IR rcfile ]
+.br
+.B tinyplayx \-i
+.IR file ...
+.SH DESCRIPTION
+.B tinyplayx
+plays a playlist with
+.BR tinyplay ,
+one player process per track: MP3, FLAC, Ogg Vorbis, Opus (when tinyplay is
+built with it), WAV and MIDI. It needs Xlib only; its fonts are built in.
+.PP
+Files, folders (with their subfolders, in natural order) and .m3u playlists
+named on the command line become the playlist, and the first track plays.
+With none, the playlist of the last session comes back.
+.PP
+If tinyplayx is running on the display already, the files named go to it
+instead (and it comes to the front), so opening files from a file manager
+adds them to the one player; without files, the running tinyplayx comes to
+the front.
+.PP
+Files can also be added from the file dialog and by dropping them, or whole
+folders, on the window. Press
+.B ?
+in the window for the keys.
+.SH OPTIONS
+.TP
+.BI \-c " rcfile"
+Read this settings file instead of the default one.
+.TP
+.B \-d
+Print the settings in effect, as a settings file, and exit.
+.TP
+.B \-e
+Add the files to the playlist without playing them. Without a running
+tinyplayx, they are added to the last session's playlist.
+.TP
+.B \-n
+Start a new tinyplayx even if one is running.
+.TP
+.BI \-i " file..."
+Print the title, format and duration tinyplayx reads from the files, and exit.
+.SH KEYS
+.TP 22
+.B Enter, double-click
+play the selected track
+.TP
+.B Space
+pause / go on
+.TP
+.B s
+stop
+.TP
+.B n, Right
+next track
+.TP
+.B b, Left
+back: the start of the track, or within its first 3 s the one before
+.TP
+.B Shift+Right, Shift+Left
+10 s on / back (or click or drag the time bar)
+.TP
+.B +  \-  m
+louder / softer (3 dB) / mute
+.TP
+.B z  r
+shuffle on/off; repeat off / all / one
+.TP
+.B a  f  o  w
+add files / add a folder / add a playlist / save the playlist
+.TP
+.B Delete, Shift+Delete
+remove the selected track / clear the playlist
+.TP
+.B Shift+Up, Shift+Down
+move the selected track
+.TP
+.B j
+select the track playing
+.TP
+.B c
+compact window
+.TP
+.B q
+quit (the playlist is kept)
+.SH FILES
+.TP
+.I ~/.config/tinyplayx/tinyplayxrc
+Settings, as
+.I key = value
+lines: colours, font, size, the player to run and more.
+.B tinyplayx \-d
+prints them all. Also read from
+.I ~/.tinyplayxrc
+when the first does not exist.
+.TP
+.I ~/.config/tinyplayx/state.m3u
+The last session: an ordinary playlist with one line of settings.
+.SH ENVIRONMENT
+.TP
+.B TINYPLAYXRC
+The settings file to read.
+.TP
+.B XDG_CONFIG_HOME
+Folder of the settings and the session (default
+.IR ~/.config ).
+.SH SEE ALSO
+.BR tinyplay (1)
+(https://github.com/realgraybox/tinyplay),
+https://github.com/realgraybox/tinyplayx

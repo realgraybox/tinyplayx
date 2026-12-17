@@ -126,6 +126,7 @@ static struct {
     int  volume;                /* percent at start (without saved state) */
     int  repeat, shuffle;
     int  remember;              /* keep the playlist between sessions */
+    int  single_instance;       /* files opened go to the tinyplayx running */
     int  message_time;          /* seconds */
     char extensions[256];
     char start_dir[PATH_MAX];
@@ -142,6 +143,7 @@ static void set_defaults(void)
     cfg.height = 420;
     cfg.volume = 100;
     cfg.remember = 1;
+    cfg.single_instance = 1;
     cfg.message_time = 5;
     strcpy(cfg.extensions, ".mp3,.flac,.ogg,.oga,.opus,.wav,.mid,.midi,.rmi,.kar");
 }
@@ -185,6 +187,7 @@ static Pixmap back;
 static GC gc;
 static xbf_ctx *tx, *tb;        /* text, bold title */
 static Atom a_wm_protocols, a_wm_delete, a_net_wm_name, a_utf8;
+static Atom a_instance, a_command;      /* single instance: selection, file list */
 static int win_w, win_h, back_w, back_h;
 static int need_draw = 1, quit_now;
 
@@ -443,6 +446,7 @@ static void set_option(const char *k, char *v, const char *where, int line)
     else if (!strcmp(k, "repeat")) cfg.repeat = !strcmp(v, "all") ? REP_ALL : !strcmp(v, "one") ? REP_ONE : REP_OFF;
     else if (!strcmp(k, "shuffle")) cfg.shuffle = parse_bool(v);
     else if (!strcmp(k, "remember")) cfg.remember = parse_bool(v);
+    else if (!strcmp(k, "single_instance")) cfg.single_instance = parse_bool(v);
     else if (!strcmp(k, "message_time")) cfg.message_time = clampi(atoi(v), 1, 60);
     else if (!strcmp(k, "extensions")) copy(cfg.extensions, sizeof cfg.extensions, v);
     else if (!strcmp(k, "start_dir")) { copy(cfg.start_dir, sizeof cfg.start_dir, v); expand_home(cfg.start_dir, sizeof cfg.start_dir); }
@@ -494,6 +498,9 @@ static void dump_rc(FILE *f)
     fprintf(f, "# off, all or one (one loops without gaps: tinyplay -r -1)\nrepeat = %s\n", rep_name[cfg.repeat]);
     fprintf(f, "shuffle = %d\n", cfg.shuffle);
     fprintf(f, "# keep the playlist, volume and position between sessions\nremember = %d\n", cfg.remember);
+    fprintf(f, "# files opened while tinyplayx runs (file manager, menu) go to it\n"
+               "# instead of starting another one; -n starts another anyway\nsingle_instance = %d\n",
+            cfg.single_instance);
     fprintf(f, "# seconds a message stays in the bottom bar (errors twice as long)\nmessage_time = %d\n", cfg.message_time);
     fprintf(f, "# files added from folders (a file named on its own plays whatever its name)\nextensions = %s\n", cfg.extensions);
     fprintf(f, "# first folder of the file dialog; empty = home\nstart_dir = %s\n\n", cfg.start_dir);
@@ -2534,23 +2541,149 @@ static unsigned long alloc_col(const char *s, const char *fallback)
     return WhitePixel(dpy, scr);
 }
 
-/* 16x16 window icon: a note in the accent colour */
+/* Window icon: the shapes of desktop/tinyplayx.svg (a 256-unit square),
+   drawn at 16, 32 and 48 pixels with 4x4 samples a pixel, in the rc
+   colours (panel_bg, border, accent). Keep the two in step. */
+static int in_rrect(double x, double y, double lo, double hi, double r)
+{
+    double cx = x < lo + r ? lo + r : x > hi - r ? hi - r : x;
+    double cy = y < lo + r ? lo + r : y > hi - r ? hi - r : y;
+    if (x < lo || x > hi || y < lo || y > hi) return 0;
+    return (x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r;
+}
+
+static int in_head(double x, double y, double cx, double cy)
+{
+    /* ellipse rx 34, ry 24, turned -25 degrees */
+    double dx = x - cx, dy = y - cy;
+    double u = 0.906308 * dx - 0.422618 * dy, v = 0.422618 * dx + 0.906308 * dy;
+    return u * u / (34.0 * 34.0) + v * v / (24.0 * 24.0) <= 1.0;
+}
+
+static int icon_layer(double x, double y)   /* 0 none, 1 background, 2 rim, 3 note */
+{
+    double t;
+    if (in_head(x, y, 86, 182) || in_head(x, y, 178, 160)) return 3;
+    if ((x >= 106 && x <= 120 && y >= 70 && y <= 180) || (x >= 198 && x <= 212 && y >= 48 && y <= 158)) return 3;
+    t = (x - 106) * 22.0 / 106.0;               /* the beam */
+    if (x >= 106 && x <= 212 && y >= 70 - t && y <= 98 - t) return 3;
+    if (in_rrect(x, y, 14, 242, 46)) return 1;
+    if (in_rrect(x, y, 10, 246, 50)) return 2;
+    return 0;
+}
+
 static void set_icon(void)
 {
-    static const char *const art[16] = {
-        "................", "......##########", "......##########", "......##......##",
-        "......##......##", "......##......##", "......##......##", "......##......##",
-        "......##......##", "..######..######", ".#######.#######", ".#######.#######",
-        "..#####...#####.", "................", "................", "................" };
-    unsigned long data[2 + 256], c = 0xFF000000UL;
+    static const int sizes[3] = { 16, 32, 48 };
+    unsigned long rgb[4] = { 0, 0x262626, 0x444444, 0x5a9ae0 }, *data, *p;
+    int layer_col[4] = { -1, C_PANEL_BG, C_BORDER, C_ACCENT }, k, n = 0, x, y, sx, sy;
     XColor xc;
-    int i;
-    if (XParseColor(dpy, DefaultColormap(dpy, scr), col_str[C_ACCENT], &xc))
-        c |= (unsigned long)(xc.red >> 8) << 16 | (unsigned long)(xc.green >> 8) << 8 | (xc.blue >> 8);
-    data[0] = data[1] = 16;
-    for (i = 0; i < 256; i++) data[2 + i] = art[i / 16][i % 16] == '#' ? c : 0;
+    for (k = 1; k < 4; k++)
+        if (XParseColor(dpy, DefaultColormap(dpy, scr), col_str[layer_col[k]], &xc))
+            rgb[k] = (unsigned long)(xc.red >> 8) << 16 | (unsigned long)(xc.green >> 8) << 8 | (xc.blue >> 8);
+    for (k = 0; k < 3; k++) n += 2 + sizes[k] * sizes[k];
+    if (!(p = data = malloc((size_t)n * sizeof *data))) return;
+    for (k = 0; k < 3; k++) {
+        int sz = sizes[k];
+        *p++ = (unsigned long)sz;
+        *p++ = (unsigned long)sz;
+        for (y = 0; y < sz; y++)
+            for (x = 0; x < sz; x++, p++) {
+                unsigned long r = 0, g = 0, b = 0, a = 0;
+                for (sy = 0; sy < 4; sy++)
+                    for (sx = 0; sx < 4; sx++) {
+                        int l = icon_layer((x + (sx + 0.5) / 4) * 256.0 / sz, (y + (sy + 0.5) / 4) * 256.0 / sz);
+                        if (!l) continue;
+                        r += rgb[l] >> 16; g += rgb[l] >> 8 & 255; b += rgb[l] & 255; a++;
+                    }
+                *p = a ? (a * 255 / 16) << 24 | (r / a) << 16 | (g / a) << 8 | (b / a) : 0;
+            }
+    }
     XChangeProperty(dpy, win, XInternAtom(dpy, "_NET_WM_ICON", False), XA_CARDINAL, 32,
-                    PropModeReplace, (unsigned char *)data, 2 + 256);
+                    PropModeReplace, (unsigned char *)data, n);
+    free(data);
+}
+
+/* ------------------------------------------------------------------------- */
+/* One tinyplayx per display: files opened later are handed to it           */
+/* ------------------------------------------------------------------------- */
+/* The tinyplayx running owns the selection TINYPLAYX_INSTANCE. A second one
+ * started with files appends a block to the TINYPLAYX_COMMAND property of
+ * the owner's window and exits: a mode letter (P play, E add, R raise),
+ * then each path after a newline, then a 0 byte. Appending is atomic, so
+ * several started at once (a file manager opening files one by one) do not
+ * mix; the owner reads and deletes the property in one request. */
+static int handover_failed;
+
+static int handover_error(Display *d, XErrorEvent *e)
+{
+    (void)d; (void)e;
+    handover_failed = 1;            /* e.g. the owner went away meanwhile */
+    return 0;
+}
+
+static int hand_over(char **paths, int n, char mode)
+{
+    Window owner = XGetSelectionOwner(dpy, a_instance);
+    char *buf, abs[PATH_MAX];
+    size_t len = 1, cap = 1, l;
+    int i;
+    XErrorHandler old;
+    if (owner == None) return 0;
+    for (i = 0; i < n; i++) cap += strlen(paths[i]) + PATH_MAX + 2;
+    if (!(buf = malloc(cap + 1))) return 0;
+    buf[0] = mode;
+    for (i = 0; i < n; i++) {
+        absolute(abs, sizeof abs, NULL, paths[i]);
+        l = strlen(abs);
+        buf[len++] = '\n';
+        memcpy(buf + len, abs, l);
+        len += l;
+    }
+    buf[len++] = '\0';
+    handover_failed = 0;
+    old = XSetErrorHandler(handover_error);
+    XChangeProperty(dpy, owner, a_command, XA_STRING, 8, PropModeAppend, (unsigned char *)buf, (int)len);
+    XSync(dpy, False);
+    XSetErrorHandler(old);
+    free(buf);
+    return !handover_failed;
+}
+
+static void raise_window(void)
+{
+    XEvent e;
+    XMapRaised(dpy, win);
+    memset(&e, 0, sizeof e);            /* and ask the window manager for the focus */
+    e.xclient.type = ClientMessage;
+    e.xclient.window = win;
+    e.xclient.message_type = XInternAtom(dpy, "_NET_ACTIVE_WINDOW", False);
+    e.xclient.format = 32;
+    e.xclient.data.l[0] = 1;            /* from an application */
+    XSendEvent(dpy, RootWindow(dpy, scr), False, SubstructureRedirectMask | SubstructureNotifyMask, &e);
+}
+
+static void take_commands(void)
+{
+    Atom type;
+    int fmt;
+    unsigned long n = 0, after;
+    unsigned char *data = NULL;
+    char *p, *end;
+    if (XGetWindowProperty(dpy, win, a_command, 0, 1L << 24, True, AnyPropertyType,
+                           &type, &fmt, &n, &after, &data) != Success || !data) return;
+    for (p = (char *)data, end = p + n; p < end; p += strlen(p) + 1) {
+        char mode = *p, *line, *save = NULL;
+        int before = ntr, added = 0;
+        if (!mode) continue;
+        for (line = strtok_r(p + 1, "\n", &save); line; line = strtok_r(NULL, "\n", &save))
+            added += add_path(line, 1, 0);
+        if (mode == 'P' && added) play(before, 1);
+        if (mode != 'R' && added) msg(0, "Added %d track%s", added, added == 1 ? "" : "s");
+        if (mode != 'E') raise_window();
+        need_draw = 1;
+    }
+    XFree(data);
 }
 
 static void setup_x(void)
@@ -2588,7 +2721,7 @@ static void setup_x(void)
     }
     set_icon();
     XSelectInput(dpy, win, ExposureMask | KeyPressMask | ButtonPressMask | ButtonReleaseMask |
-                 PointerMotionMask | LeaveWindowMask | StructureNotifyMask);
+                 PointerMotionMask | LeaveWindowMask | StructureNotifyMask | PropertyChangeMask);
     gc = XCreateGC(dpy, win, 0, NULL);
     tx = xbf_create(dpy, win, f, ui_scale);
     tb = cfg.bold_title && f == &xbf_fixed_6x13 ? xbf_create(dpy, win, &xbf_fixed_6x13b, ui_scale) : tx;
@@ -2599,6 +2732,8 @@ static void setup_x(void)
     dnd_init();
     XSetErrorHandler(x_error);
     set_window_title();
+    if (cfg.single_instance && XGetSelectionOwner(dpy, a_instance) == None)
+        XSetSelectionOwner(dpy, a_instance, win, CurrentTime);
     XMapWindow(dpy, win);
 }
 
@@ -2634,6 +2769,21 @@ static void event(XEvent *e)
         else if (m->message_type == dnd.XdndDrop)     dnd_drop(m);
         break;
     }
+    case PropertyNotify:
+        if (e->xproperty.atom == a_command && e->xproperty.state == PropertyNewValue) take_commands();
+        break;
+    case SelectionRequest: {            /* TINYPLAYX_INSTANCE holds no data: refuse */
+        XEvent r;
+        memset(&r, 0, sizeof r);
+        r.xselection.type = SelectionNotify;
+        r.xselection.requestor = e->xselectionrequest.requestor;
+        r.xselection.selection = e->xselectionrequest.selection;
+        r.xselection.target = e->xselectionrequest.target;
+        r.xselection.property = None;
+        r.xselection.time = e->xselectionrequest.time;
+        XSendEvent(dpy, r.xselection.requestor, False, NoEventMask, &r);
+        break;
+    }
     case SelectionNotify:
         if (e->xselection.selection == dnd.XdndSelection) dnd_selection(&e->xselection);
         break;
@@ -2642,20 +2792,25 @@ static void event(XEvent *e)
 
 static void usage(void)
 {
-    printf("usage: " XP_NAME " [-c rcfile] [-d] [file | folder | playlist.m3u ...]\n"
+    printf("usage: " XP_NAME " [-c rcfile] [-d] [-e] [-n] [file | folder | playlist.m3u ...]\n"
            "       " XP_NAME " -i file...\n"
            "  -c FILE  read this rc file\n"
            "  -d       print the settings in effect as an rc file, and exit\n"
+           "  -e       add the files to the playlist without playing them\n"
+           "  -n       a new tinyplayx, even if one is running\n"
            "  -i       print the title, format and duration tinyplayx reads from files\n"
            "Files named here are added and the first one plays; with none, the last\n"
-           "session's playlist comes back. Press ? in the window for the keys.\n");
+           "session's playlist comes back. If tinyplayx is running already, the files\n"
+           "go to it (or it comes to the front). Press ? in the window for the keys.\n");
 }
 
 int main(int argc, char **argv)
 {
-    int i, files = 0, dump = 0, restored = 0, rc_given = 0;
+    int i, files = 0, dump = 0, restored = 0, rc_given = 0, enqueue = 0, new_one = 0;
+    char **fargs = calloc((size_t)argc + 1, sizeof *fargs);
     struct sigaction sa;
 
+    if (!fargs) return 1;
     for (i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-c") && i + 1 < argc) { copy(rc_path, sizeof rc_path, argv[++i]); rc_given = 1; }
         else if (!strcmp(argv[i], "-d")) dump = 1;
@@ -2671,9 +2826,11 @@ int main(int argc, char **argv)
             return 0;
         }
         else if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) { usage(); return 0; }
-        else if (!strcmp(argv[i], "--")) { files += argc - i - 1; break; }
-        else if (argv[i][0] == '-') { usage(); return 2; }
-        else files++;
+        else if (!strcmp(argv[i], "-e")) enqueue = 1;
+        else if (!strcmp(argv[i], "-n")) new_one = 1;
+        else if (!strcmp(argv[i], "--")) { while (++i < argc) fargs[files++] = argv[i]; }
+        else if (argv[i][0] == '-' && argv[i][1]) { usage(); return 2; }
+        else fargs[files++] = argv[i];
     }
     set_defaults();
     config_paths();
@@ -2699,24 +2856,24 @@ int main(int argc, char **argv)
 
     if (!(dpy = XOpenDisplay(NULL))) { fprintf(stderr, XP_NAME ": cannot open display\n"); return 1; }
     scr = DefaultScreen(dpy);
+    a_instance = XInternAtom(dpy, "TINYPLAYX_INSTANCE", False);
+    a_command = XInternAtom(dpy, "TINYPLAYX_COMMAND", False);
+    if (cfg.single_instance && !new_one && hand_over(fargs, files, !files ? 'R' : enqueue ? 'E' : 'P'))
+        return 0;                       /* the tinyplayx running has them */
     if (!cfg.start_dir[0]) { const char *h = getenv("HOME"); copy(cfg.start_dir, sizeof cfg.start_dir, h ? h : "/"); }
     copy(last_dir, sizeof last_dir, cfg.start_dir);
 
-    if (files) {
-        int past = 0;
-        for (i = 1; i < argc; i++) {
-            if (!past && !strcmp(argv[i], "-c")) { i++; continue; }
-            if (!past && !strcmp(argv[i], "--")) { past = 1; continue; }
-            if (!past && !strcmp(argv[i], "-d")) continue;
-            add_user_path(argv[i]);
-        }
-    } else if (cfg.remember) {
+    /* Files named: they are the playlist, and the first plays. With -e they
+       are added to the last session's playlist instead, and nothing plays. */
+    if ((!files || enqueue) && cfg.remember) {
         restored = load_m3u(state_path, 1);
         if (cur >= ntr) cur = -1;
         sel = clampi(sel, 0, ntr ? ntr - 1 : 0);
     }
+    for (i = 0; i < files; i++) add_user_path(fargs[i]);
+    free(fargs);
     setup_x();
-    if (files && ntr) play(0, 1);
+    if (files && !enqueue && ntr) play(0, 1);
     else if (restored) msg(0, "%d track%s from last time   \xC2\xB7   Enter plays", restored, restored == 1 ? "" : "s");
 
     while (!quit_now) {
