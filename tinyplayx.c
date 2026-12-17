@@ -362,11 +362,6 @@ static int natcmp(const char *a, const char *b)
     return (unsigned char)*a - (unsigned char)*b;
 }
 
-static int natcmp_p(const void *x, const void *y)
-{
-    return natcmp(*(char *const *)x, *(char *const *)y);
-}
-
 static int put_utf8(char *o, int room, unsigned long cp)
 {
     if (cp < 0x80 && room > 1) { o[0] = (char)cp; return 1; }
@@ -576,6 +571,57 @@ static int load_m3u(const char *path, int state);
 
 /* A file, a folder (recursively, in natural order) or a playlist.
    explicit: a file named by the user plays whatever its extension. */
+/* names[] entries are "T" + name, T the entry's FC_DT_* type: sorted by name */
+static int natcmp_typed(const void *x, const void *y)
+{
+    return natcmp(*(char *const *)x + 1, *(char *const *)y + 1);
+}
+
+static void scan_progress(void);
+static long long scan_next;     /* 0: a scan starts; then when to show progress */
+
+/* A folder, recursively, in natural order. The type of each entry comes
+   with the folder listing (getdents64), so a file costs no stat(); only
+   links and entries of unknown type are looked at. */
+static int add_dir(const char *path, int depth)
+{
+    FCDir *d;
+    const char *name;
+    char **names = NULL, buf[PATH_MAX];
+    int n = 0, cap = 0, i, added = 0, type;
+    if (depth > 16 || !(d = fc_dir_open(path))) return 0;
+    while ((name = fc_dir_next(d, &type))) {         /* getdents64 (xfileselect) */
+        size_t l;
+        if (name[0] == '.') continue;
+        if (n == cap) {
+            char **nn = realloc(names, (size_t)(cap = cap ? cap * 2 : 64) * sizeof *names);
+            if (!nn) break;
+            names = nn;
+        }
+        l = strlen(name);
+        if (!(names[n] = malloc(l + 2))) break;
+        names[n][0] = (char)type;
+        memcpy(names[n] + 1, name, l + 1);
+        n++;
+    }
+    fc_dir_close(d);
+    qsort(names, (size_t)n, sizeof *names, natcmp_typed);
+    for (i = 0; i < n; i++) {
+        int t = (unsigned char)names[i][0];
+        snprintf(buf, sizeof buf, "%s/%s", path, names[i] + 1);
+        free(names[i]);
+        if (t == FC_DT_DIR) added += add_dir(buf, depth + 1);
+        else if (t != FC_DT_UNKNOWN && t != FC_DT_LNK) added += ext_ok(buf) && add_track(buf);
+        else if (is_dir(buf)) added += add_dir(buf, depth + 1);     /* link, or type unknown */
+        else added += ext_ok(buf) && add_track(buf);
+        scan_progress();
+    }
+    free(names);
+    return added;
+}
+
+/* A file, a folder or a playlist.
+   explicit: a file named by the user plays whatever its extension. */
 static int add_path(const char *path, int explicit, int depth)
 {
     struct stat st;
@@ -583,33 +629,7 @@ static int add_path(const char *path, int explicit, int depth)
         msg(1, "%s: %s", base_name(path), strerror(errno));
         return 0;
     }
-    if (S_ISDIR(st.st_mode)) {
-        FCDir *d;
-        const char *name;
-        char **names = NULL, buf[PATH_MAX];
-        int n = 0, cap = 0, i, added = 0, type;
-        if (depth > 16 || !(d = fc_dir_open(path))) return 0;
-        while ((name = fc_dir_next(d, &type))) {     /* getdents64 (xfileselect) */
-            if (name[0] == '.') continue;
-            if (n == cap) {
-                char **nn = realloc(names, (size_t)(cap = cap ? cap * 2 : 64) * sizeof *names);
-                if (!nn) break;
-                names = nn;
-            }
-            if (!(names[n] = strdup(name))) break;
-            n++;
-        }
-        fc_dir_close(d);
-        qsort(names, (size_t)n, sizeof *names, natcmp_p);
-        for (i = 0; i < n; i++) {
-            snprintf(buf, sizeof buf, "%s/%s", path, names[i]);
-            if (is_dir(buf)) added += add_path(buf, 0, depth + 1);
-            else if (ext_ok(buf)) added += add_track(buf);
-            free(names[i]);
-        }
-        free(names);
-        return added;
-    }
+    if (S_ISDIR(st.st_mode)) return add_dir(path, depth);
     if (is_m3u(path)) return load_m3u(path, 0);
     if (explicit || ext_ok(path)) return add_track(path);
     return 0;
@@ -1712,6 +1732,7 @@ static void read_dialog(void)
         /* keep the folder above, so the next dialog shows its neighbours */
         if ((slash = strrchr(last_dir, '/')) && slash != last_dir) *slash = '\0';
     }
+    scan_next = 0;
     added = add_path(dlg_buf, 1, 0);
     msg(0, "Added %d track%s from %s", added, added == 1 ? "" : "s", base_name(dlg_buf));
     if (added && !player && before == 0) play(0, 1);
@@ -1836,6 +1857,7 @@ static void dnd_selection(const XSelectionEvent *se)
     int added = 0, tried = 0, before = ntr, at;
     if (!dnd.waiting) return;
     at = drop_row(dnd.y);
+    scan_next = 0;
     if (se->property != None) {
         Atom type; int fmt; unsigned long n = 0, after; unsigned char *data = NULL;
         if (XGetWindowProperty(dpy, win, se->property, 0, 1L << 22, True, AnyPropertyType,
@@ -2219,6 +2241,22 @@ static void draw(void)
     XCopyArea(dpy, back, win, gc, 0, 0, (unsigned)win_w, (unsigned)win_h, 0, 0);
     XFlush(dpy);
     need_draw = 0;
+}
+
+/* A long scan (a big folder dropped) shows how far it has come, every
+   quarter second; X events wait until it is done. */
+
+static void scan_progress(void)
+{
+    static unsigned count;
+    long long t;
+    if (!win || ++count & 255) return;      /* the clock every 256 entries */
+    t = now_ms();
+    if (!scan_next) { scan_next = t + 250; return; }
+    if (t < scan_next) return;
+    scan_next = t + 250;
+    msg(0, "Adding\xE2\x80\xA6 %d tracks", ntr);
+    draw();
 }
 
 static int list_row(int y)          /* playlist index under y, or -1 */
